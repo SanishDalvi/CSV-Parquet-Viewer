@@ -1,0 +1,140 @@
+{
+  "name": "parquet-csv-viewer",
+  "displayName": "Parquet & CSV Viewer",
+  "description": "Fast Excel-style spreadsheet viewer for CSV, TSV, and binary Parquet files with sorting, filtering, column statistics, row-group metadata, and CSV export.",
+  "version": "0.2.0",
+  "publisher": "SanishDalvi",
+  "license": "MIT",
+  "icon": "media/icon.png",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Visualization",
+    "Data Science",
+    "Formatters"
+  ],
+  "keywords": [
+    "parquet",
+    "csv",
+    "tsv",
+    "excel",
+    "spreadsheet",
+    "table",
+    "data",
+    "viewer",
+    "schema"
+  ],
+  "activationEvents": [],
+  "main": "./dist/extension.js",
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": true
+    },
+    "virtualWorkspaces": {
+      "supported": false
+    }
+  },
+  "contributes": {
+    "customEditors": [
+      {
+        "viewType": "parquetCsvViewer.tableEditor",
+        "displayName": "Sheet Viewer (Excel Format)",
+        "selector": [
+          {
+            "filenamePattern": "*.csv"
+          },
+          {
+            "filenamePattern": "*.tsv"
+          },
+          {
+            "filenamePattern": "*.parquet"
+          }
+        ],
+        "priority": "default"
+      }
+    ],
+    "commands": [
+      {
+        "command": "parquetCsvViewer.openWith",
+        "title": "Open in Sheet Viewer (Excel Format)",
+        "category": "Parquet & CSV Viewer"
+      },
+      {
+        "command": "parquetCsvViewer.openAsText",
+        "title": "Open as Raw Text",
+        "category": "Parquet & CSV Viewer"
+      }
+    ],
+    "menus": {
+      "explorer/context": [
+        {
+          "command": "parquetCsvViewer.openWith",
+          "when": "resourceExtname == .csv || resourceExtname == .tsv || resourceExtname == .parquet",
+          "group": "navigation"
+        }
+      ],
+      "editor/title": [
+        {
+          "command": "parquetCsvViewer.openWith",
+          "when": "resourceExtname == .csv || resourceExtname == .tsv || resourceExtname == .parquet",
+          "group": "navigation"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "Parquet & CSV Viewer",
+      "properties": {
+        "parquetCsvViewer.defaultPageSize": {
+          "type": "number",
+          "enum": [50, 100, 250, 500],
+          "default": 100,
+          "description": "Default number of rows shown per page in the spreadsheet view."
+        },
+        "parquetCsvViewer.maxParquetPreviewRows": {
+          "type": "number",
+          "minimum": 100,
+          "default": 50000,
+          "description": "Maximum number of rows loaded from a Parquet file into the viewer for instant sorting and filtering."
+        },
+        "parquetCsvViewer.stickyFirstColumn": {
+          "type": "boolean",
+          "default": true,
+          "description": "Freeze the first data column while scrolling horizontally."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "compile": "node esbuild.js",
+    "watch": "node esbuild.js --watch",
+    "build": "node esbuild.js --production",
+    "check-types": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.webview.json",
+    "test": "tsx --test src/utils/tableEngine.test.ts",
+    "vscode:prepublish": "npm run check-types && npm run build",
+    "package": "npx @vscode/vsce package",
+    "publish:marketplace": "npx @vscode/vsce publish",
+    "publish:openvsx": "npx ovsx publish"
+  },
+  "dependencies": {
+    "hyparquet": "^1.35.3",
+    "hyparquet-writer": "^0.18.12",
+    "papaparse": "^5.7.2"
+  },
+  "devDependencies": {
+    "@types/node": "^22.14.0",
+    "@types/papaparse": "^5.5.3",
+    "@types/vscode": "^1.85.0",
+    "esbuild": "^0.25.0",
+    "tsx": "^4.21.0",
+    "typescript": "^5.8.2"
+  },
+"repository": {
+  "type": "git",
+  "url": "https://github.com/SanishDalvi/CSV-Parquet-Viewer.git"
+},
+"homepage": "https://github.com/SanishDalvi/CSV-Parquet-Viewer#readme",
+"bugs": {
+  "url": "https://github.com/SanishDalvi/CSV-Parquet-Viewer/issues"
+}
+}
