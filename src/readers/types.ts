@@ -84,11 +84,28 @@ export interface DisplayRow {
 
 export type ColumnFilters = Record<string, string>;
 
+export type ColumnValueFilters = Record<string, string[]>;
+
+export interface ColumnValueOption {
+  token: string;
+  label: string;
+  count: number;
+  isNull: boolean;
+}
+
+export interface ColumnValuesResponse {
+  column: string;
+  values: ColumnValueOption[];
+  totalUnique: number;
+  truncated: boolean;
+}
+
 export interface PageRequest {
   offset: number;
   limit: number;
   search?: string;
   columnFilters?: ColumnFilters;
+  columnValueFilters?: ColumnValueFilters;
   sort?: SortConfig | null;
 }
 
@@ -136,6 +153,7 @@ export interface TableReader {
   ensureReady(): Promise<void>;
   isEditable(): boolean;
   readPage(req: PageRequest): Promise<PageResponse>;
+  getColumnValues(column: string, search?: string, limit?: number): Promise<ColumnValuesResponse>;
   editCell(sourceIndex: number, column: string, rawValue: string): Promise<EditCellResult>;
   setCellValue(sourceIndex: number, column: string, value: CellValue): void;
   addRow(row?: TableRow): Promise<{ sourceIndex: number; row: TableRow }>;

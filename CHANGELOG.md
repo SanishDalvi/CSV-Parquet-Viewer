@@ -5,6 +5,21 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.1] - 2026-12-25
+
+### Added
+
+- Excel-style **Formula Bar** showing active cell reference (`A1`, `B5`, `fx`) with inline editing
+- Excel-style column **AutoFilter dropdown** (`▾`) with sort actions, value search, unique-value checkboxes with counts (including `(Blanks)`), and condition filtering
+- Excel-style **Row Height resizing** — drag the bottom edge of any row number (`#`) cell (double-click to reset), tall-row text wrapping, and quick toolbar Row Height preset selector
+- **Double-click column divider to auto-fit** column width
+- Excel-style **type-to-edit** directly on any selected editable cell
+
+### Changed
+
+- Optimized `package.json` Marketplace metadata (`description`, `keywords`, `categories`) and `README.md` for discoverability and install conversion
+- Updated `.vscodeignore` to exclude root screenshot files and sample datasets while keeping `media/` and `assets/demo.gif` eligible
+
 ## [0.2.0] - 2026-12-24
 
 ### Added

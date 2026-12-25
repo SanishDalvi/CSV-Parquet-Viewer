@@ -1,5 +1,6 @@
 import Papa from 'papaparse';
 import {
+  collectColumnValues,
   createEmptyRow,
   filterRows,
   parseEditInput,
@@ -12,6 +13,7 @@ import {
 } from '../utils/tableEngine';
 import type {
   CellValue,
+  ColumnValuesResponse,
   EditCellResult,
   FileFormat,
   PageRequest,
@@ -125,6 +127,11 @@ export abstract class BaseTableReader implements TableReader {
     return page;
   }
 
+  async getColumnValues(column: string, search = '', limit = 200): Promise<ColumnValuesResponse> {
+    const doc = await this.getDocument();
+    return collectColumnValues(doc.rows, doc.columns, column, search, limit);
+  }
+
   async editCell(sourceIndex: number, column: string, rawValue: string): Promise<EditCellResult> {
     const doc = await this.getDocument();
     this.assertEditable(doc);
@@ -222,6 +229,7 @@ export abstract class BaseTableReader implements TableReader {
       doc.columns,
       req.search ?? '',
       req.columnFilters ?? {},
+      req.columnValueFilters,
     );
     const sorted = sortDisplayRows(filtered, req.sort ?? null, doc.columns);
     const headerNames = doc.columns.map((c) => c.name);

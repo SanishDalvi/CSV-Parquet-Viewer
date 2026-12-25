@@ -1,6 +1,9 @@
 import type {
   ColumnFilters,
   ColumnSchema,
+  ColumnValueFilters,
+  ColumnValueOption,
+  ColumnValuesResponse,
   LogicalColumnType,
   PageResponse,
   SerializedCell,
@@ -26,6 +29,11 @@ type ExtensionMessage =
       data: PageResponse;
     }
   | {
+      type: 'columnValues';
+      requestId: number;
+      data: ColumnValuesResponse;
+    }
+  | {
       type: 'documentChanged';
       toast?: string;
     }
@@ -48,13 +56,17 @@ type ExtensionMessage =
 const vscode = acquireVsCodeApi();
 
 const DEFAULT_COL_WIDTH = 156;
-const MIN_COL_WIDTH = 80;
+const MIN_COL_WIDTH = 64;
+const MAX_AUTOFIT_WIDTH = 440;
 const ROW_NUM_WIDTH = 56;
+const MIN_ROW_HEIGHT = 20;
+const MAX_ROW_HEIGHT = 240;
 
 const searchInput = document.getElementById('search') as HTMLInputElement;
 const toggleFiltersBtn = document.getElementById('toggleFilters') as HTMLButtonElement;
 const clearFiltersBtn = document.getElementById('clearFilters') as HTMLButtonElement;
 const toggleStickyBtn = document.getElementById('toggleSticky') as HTMLButtonElement;
+const rowHeightSelect = document.getElementById('rowHeightSelect') as HTMLSelectElement;
 const addRowBtn = document.getElementById('addRowBtn') as HTMLButtonElement;
 const deleteRowBtn = document.getElementById('deleteRowBtn') as HTMLButtonElement;
 const saveBtn = document.getElementById('saveBtn') as HTMLButtonElement;
@@ -62,6 +74,8 @@ const refreshBtn = document.getElementById('refreshBtn') as HTMLButtonElement;
 const schemaBtn = document.getElementById('schemaBtn') as HTMLButtonElement;
 const exportBtn = document.getElementById('exportBtn') as HTMLButtonElement;
 const openTextBtn = document.getElementById('openTextBtn') as HTMLButtonElement;
+const cellRefBox = document.getElementById('cellRefBox') as HTMLElement;
+const formulaInput = document.getElementById('formulaInput') as HTMLInputElement;
 const noticeBar = document.getElementById('noticeBar') as HTMLElement;
 const loadingState = document.getElementById('loadingState') as HTMLElement;
 const errorState = document.getElementById('errorState') as HTMLElement;
@@ -85,23 +99,64 @@ const statusLeft = document.getElementById('statusLeft') as HTMLElement;
 const statusRight = document.getElementById('statusRight') as HTMLElement;
 const toast = document.getElementById('toast') as HTMLElement;
 
+// Excel AutoFilter popover elements
+const filterPopover = document.getElementById('filterPopover') as HTMLElement;
+const fpTitle = document.getElementById('fpTitle') as HTMLElement;
+const fpCloseBtn = document.getElementById('fpCloseBtn') as HTMLButtonElement;
+const fpSortAsc = document.getElementById('fpSortAsc') as HTMLButtonElement;
+const fpSortDesc = document.getElementById('fpSortDesc') as HTMLButtonElement;
+const fpSortClear = document.getElementById('fpSortClear') as HTMLButtonElement;
+const fpConditionInput = document.getElementById('fpConditionInput') as HTMLInputElement;
+const fpValueSearch = document.getElementById('fpValueSearch') as HTMLInputElement;
+const fpSelectAll = document.getElementById('fpSelectAll') as HTMLButtonElement;
+const fpSelectNone = document.getElementById('fpSelectNone') as HTMLButtonElement;
+const fpValueMeta = document.getElementById('fpValueMeta') as HTMLElement;
+const fpValueList = document.getElementById('fpValueList') as HTMLElement;
+const fpResetBtn = document.getElementById('fpResetBtn') as HTMLButtonElement;
+const fpApplyBtn = document.getElementById('fpApplyBtn') as HTMLButtonElement;
+
 let latestRequestId = 0;
+let latestValuesRequestId = 0;
 let currentData: PageResponse | null = null;
 let offset = 0;
 let pageSize = 100;
 let search = '';
 let showColumnFilters = false;
 let columnFilters: ColumnFilters = {};
+let columnValueFilters: ColumnValueFilters = {};
 let sort: SortConfig | null = null;
 let stickyFirstColumn = true;
+let defaultRowHeight = 26;
 let schemaOpen = false;
 let schemaTab: 'columns' | 'rowgroups' = 'columns';
 let selectedRowIdx: number | null = null;
 let selectedColIdx: number | null = null;
-let editingCell: { rIdx: number; cIdx: number } | null = null;
+let editingCell: { rIdx: number; cIdx: number; seed?: string } | null = null;
 const columnWidths = new Map<string, number>();
+const rowHeights = new Map<number, number>();
 let searchTimer: number | null = null;
+let fpSearchTimer: number | null = null;
 let toastTimer: number | null = null;
+let pendingSelectLastRow = false;
+
+// Active AutoFilter popover state
+let activeFilterCol: string | null = null;
+let fpOptions: ColumnValueOption[] = [];
+let fpSelectedTokens = new Set<string>();
+let fpAllMode = true; // true = no value filter restriction (all checked by default)
+let fpTotalUnique = 0;
+let fpTruncated = false;
+
+function indexToExcelCol(index: number): string {
+  let n = index + 1;
+  let letters = '';
+  while (n > 0) {
+    const rem = (n - 1) % 26;
+    letters = String.fromCharCode(65 + rem) + letters;
+    n = Math.floor((n - 1) / 26);
+  }
+  return letters;
+}
 
 function formatNumber(n: number): string {
   return new Intl.NumberFormat('en-US').format(n);
@@ -156,10 +211,18 @@ function showToast(message: string): void {
   }, 2200);
 }
 
+function isColumnFiltered(colName: string): boolean {
+  return (
+    Boolean(columnFilters[colName]?.trim()) ||
+    Object.prototype.hasOwnProperty.call(columnValueFilters, colName)
+  );
+}
+
 function hasActiveFilters(): boolean {
   return (
     search.trim().length > 0 ||
-    Object.values(columnFilters).some((v) => v.trim().length > 0)
+    Object.values(columnFilters).some((v) => v.trim().length > 0) ||
+    Object.keys(columnValueFilters).length > 0
   );
 }
 
@@ -168,17 +231,49 @@ function updateToolbarState(): void {
   toggleStickyBtn.classList.toggle('active', stickyFirstColumn);
   schemaBtn.classList.toggle('active', schemaOpen);
   clearFiltersBtn.hidden = !hasActiveFilters();
+  rowHeightSelect.value = String(defaultRowHeight);
 
   const editable = Boolean(currentData?.editable);
   const dirty = Boolean(currentData?.dirty);
   addRowBtn.disabled = !editable;
-  deleteRowBtn.disabled = !editable || selectedRowIdx === null || !currentData?.rows[selectedRowIdx];
+  deleteRowBtn.disabled =
+    !editable || selectedRowIdx === null || !currentData?.rows[selectedRowIdx];
   saveBtn.disabled = !editable || !dirty;
   saveBtn.classList.toggle('primary', editable && dirty);
 }
 
+function updateFormulaBar(): void {
+  if (!currentData || selectedRowIdx === null || selectedColIdx === null) {
+    cellRefBox.textContent = selectedRowIdx !== null && currentData?.rows[selectedRowIdx]
+      ? `Row ${currentData.rows[selectedRowIdx].sourceIndex + 1}`
+      : '—';
+    formulaInput.value = '';
+    formulaInput.disabled = true;
+    return;
+  }
+  const row = currentData.rows[selectedRowIdx];
+  const col = currentData.columns[selectedColIdx];
+  if (!row || !col) {
+    cellRefBox.textContent = '—';
+    formulaInput.value = '';
+    formulaInput.disabled = true;
+    return;
+  }
+  cellRefBox.textContent = `${indexToExcelCol(selectedColIdx)}${row.sourceIndex + 1}`;
+  const val = row.cells[selectedColIdx];
+  formulaInput.value = val === null ? '' : String(val);
+  formulaInput.disabled = !currentData.editable;
+  formulaInput.placeholder = currentData.editable
+    ? `${col.name} (${col.type}) — type value and press Enter`
+    : 'Read-only value';
+}
+
 function getColumnWidth(name: string): number {
   return columnWidths.get(name) ?? DEFAULT_COL_WIDTH;
+}
+
+function getRowHeight(sourceIndex: number): number {
+  return rowHeights.get(sourceIndex) ?? defaultRowHeight;
 }
 
 function requestPage(kind: 'requestPage' | 'refresh' = 'requestPage'): void {
@@ -190,6 +285,7 @@ function requestPage(kind: 'requestPage' | 'refresh' = 'requestPage'): void {
     limit: pageSize,
     search,
     columnFilters,
+    columnValueFilters,
     sort,
   });
 }
@@ -205,6 +301,32 @@ function toggleSort(column: string): void {
   offset = 0;
   editingCell = null;
   requestPage();
+}
+
+function autoFitColumn(colIdx: number): void {
+  if (!currentData) return;
+  const col = currentData.columns[colIdx];
+  if (!col) return;
+
+  const canvas = document.createElement('canvas');
+  const ctx = canvas.getContext('2d');
+  let maxPx = MIN_COL_WIDTH;
+
+  const measure = (text: string, bold = false): number => {
+    if (!ctx) return text.length * 7.5;
+    ctx.font = `${bold ? '600 ' : ''}12px ${getComputedStyle(document.body).fontFamily}`;
+    return ctx.measureText(text).width;
+  };
+
+  maxPx = Math.max(maxPx, measure(col.name, true) + measure(col.type) + 46);
+  for (const row of currentData.rows) {
+    const display = formatCellDisplay(row.cells[colIdx], col.type);
+    maxPx = Math.max(maxPx, measure(display) + 22);
+  }
+  const fitted = Math.round(Math.min(MAX_AUTOFIT_WIDTH, Math.max(MIN_COL_WIDTH, maxPx)));
+  columnWidths.set(col.name, fitted);
+  renderGrid(currentData);
+  showToast(`Auto-fitted "${col.name}" to ${fitted}px`);
 }
 
 function startColumnResize(event: MouseEvent, colName: string): void {
@@ -238,6 +360,30 @@ function startColumnResize(event: MouseEvent, colName: string): void {
   window.addEventListener('mouseup', onUp);
 }
 
+function startRowResize(event: MouseEvent, sourceIndex: number, tr: HTMLTableRowElement): void {
+  event.preventDefault();
+  event.stopPropagation();
+  const startY = event.clientY;
+  const startHeight = getRowHeight(sourceIndex);
+
+  const onMove = (moveEvent: MouseEvent) => {
+    const nextHeight = Math.round(
+      Math.max(MIN_ROW_HEIGHT, Math.min(MAX_ROW_HEIGHT, startHeight + (moveEvent.clientY - startY))),
+    );
+    rowHeights.set(sourceIndex, nextHeight);
+    tr.style.height = `${nextHeight}px`;
+    tr.classList.toggle('row-tall', nextHeight > 34);
+  };
+
+  const onUp = () => {
+    window.removeEventListener('mousemove', onMove);
+    window.removeEventListener('mouseup', onUp);
+  };
+
+  window.addEventListener('mousemove', onMove);
+  window.addEventListener('mouseup', onUp);
+}
+
 function copyText(text: string, label: string): void {
   if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
     navigator.clipboard.writeText(text).then(
@@ -247,16 +393,124 @@ function copyText(text: string, label: string): void {
   }
 }
 
-function startEditing(rIdx: number, cIdx: number): void {
+function startEditing(rIdx: number, cIdx: number, seed?: string): void {
   if (!currentData || !currentData.editable) return;
   if (!currentData.rows[rIdx] || !currentData.columns[cIdx]) return;
   selectedRowIdx = rIdx;
   selectedColIdx = cIdx;
-  editingCell = { rIdx, cIdx };
+  editingCell = { rIdx, cIdx, seed };
   renderGrid(currentData);
   renderStatus(currentData);
+  updateFormulaBar();
 }
 
+// ---------- Excel AutoFilter Popover ----------
+function closeFilterPopover(): void {
+  activeFilterCol = null;
+  filterPopover.hidden = true;
+}
+
+function renderFilterValueList(): void {
+  fpValueList.replaceChildren();
+  const shown = fpOptions.length;
+  const selectedCount = fpAllMode ? fpOptions.length : fpOptions.filter((o) => fpSelectedTokens.has(o.token)).length;
+  fpValueMeta.textContent = fpTruncated
+    ? `${selectedCount}/${shown} (of ${formatNumber(fpTotalUnique)})`
+    : `${selectedCount}/${shown} selected`;
+
+  if (fpOptions.length === 0) {
+    const empty = document.createElement('div');
+    empty.className = 'fp-empty';
+    empty.textContent = 'No matching values';
+    fpValueList.appendChild(empty);
+    return;
+  }
+
+  for (const opt of fpOptions) {
+    const label = document.createElement('label');
+    label.className = 'fp-value-row';
+
+    const checkbox = document.createElement('input');
+    checkbox.type = 'checkbox';
+    checkbox.checked = fpAllMode || fpSelectedTokens.has(opt.token);
+    checkbox.addEventListener('change', () => {
+      if (fpAllMode) {
+        fpAllMode = false;
+        fpSelectedTokens = new Set(fpOptions.map((o) => o.token));
+      }
+      if (checkbox.checked) {
+        fpSelectedTokens.add(opt.token);
+      } else {
+        fpSelectedTokens.delete(opt.token);
+      }
+      renderFilterValueList();
+    });
+
+    const text = document.createElement('span');
+    text.className = opt.isNull ? 'fp-val-text cell-null' : 'fp-val-text';
+    text.textContent = opt.label;
+    text.title = opt.label;
+
+    const count = document.createElement('span');
+    count.className = 'fp-val-count';
+    count.textContent = formatNumber(opt.count);
+
+    label.append(checkbox, text, count);
+    fpValueList.appendChild(label);
+  }
+}
+
+function requestColumnValues(colName: string, query: string): void {
+  const requestId = ++latestValuesRequestId;
+  fpValueList.replaceChildren(
+    Object.assign(document.createElement('div'), {
+      className: 'fp-empty',
+      textContent: 'Loading values…',
+    }),
+  );
+  vscode.postMessage({
+    type: 'getColumnValues',
+    requestId,
+    column: colName,
+    search: query,
+  });
+}
+
+function openFilterPopover(anchor: HTMLElement, col: ColumnSchema): void {
+  if (activeFilterCol === col.name && !filterPopover.hidden) {
+    closeFilterPopover();
+    return;
+  }
+  activeFilterCol = col.name;
+  fpTitle.textContent = `${col.name} (${col.type})`;
+  fpConditionInput.value = columnFilters[col.name] ?? '';
+  fpValueSearch.value = '';
+
+  const existingTokens = columnValueFilters[col.name];
+  if (existingTokens) {
+    fpAllMode = false;
+    fpSelectedTokens = new Set(existingTokens);
+  } else {
+    fpAllMode = true;
+    fpSelectedTokens = new Set();
+  }
+
+  fpSortAsc.classList.toggle('active', sort?.column === col.name && sort.direction === 'asc');
+  fpSortDesc.classList.toggle('active', sort?.column === col.name && sort.direction === 'desc');
+
+  filterPopover.hidden = false;
+  const rect = anchor.getBoundingClientRect();
+  const popWidth = 264;
+  const popHeight = 360;
+  const left = Math.max(8, Math.min(rect.right - popWidth, window.innerWidth - popWidth - 8));
+  const top = Math.max(8, Math.min(rect.bottom + 4, window.innerHeight - popHeight - 8));
+  filterPopover.style.left = `${left}px`;
+  filterPopover.style.top = `${top}px`;
+
+  requestColumnValues(col.name, '');
+}
+
+// ---------- Rendering ----------
 function renderStatus(data: PageResponse): void {
   const filtered = data.totalFiltered !== data.loadedRows;
   const parts: string[] = [
@@ -278,7 +532,7 @@ function renderStatus(data: PageResponse): void {
     const row = currentData.rows[selectedRowIdx];
     const col = currentData.columns[selectedColIdx];
     if (row && col) {
-      statusParts.push(`R${row.sourceIndex + 1} · C${selectedColIdx + 1} (${col.name})`);
+      statusParts.push(`${indexToExcelCol(selectedColIdx)}${row.sourceIndex + 1} (${col.name})`);
     }
   }
   if (!data.editable) {
@@ -288,9 +542,11 @@ function renderStatus(data: PageResponse): void {
         : 'Read-only · Double-click to copy',
     );
   } else if (data.dirty) {
-    statusParts.push(`Editing · ${formatNumber(data.dirtyCount)} unsaved change${data.dirtyCount === 1 ? '' : 's'} (Ctrl+S)`);
+    statusParts.push(
+      `Editing · ${formatNumber(data.dirtyCount)} unsaved change${data.dirtyCount === 1 ? '' : 's'} (Ctrl+S)`,
+    );
   } else {
-    statusParts.push('Editable · Double-click or press F2');
+    statusParts.push('Editable · Type, F2, or double-click');
   }
   statusRight.textContent = statusParts.join(' · ');
 }
@@ -484,26 +740,43 @@ function buildHeaderCell(col: ColumnSchema, colIdx: number): HTMLTableCellElemen
   nameSpan.className = 'th-name';
   nameSpan.textContent = col.name;
 
-  const typeSpan = document.createElement('span');
-  typeSpan.className = 'th-type';
-  typeSpan.textContent = col.type;
-
   const sortIndicator = document.createElement('span');
   sortIndicator.className = 'th-sort-icon';
   if (sort?.column === col.name) {
     sortIndicator.textContent = sort.direction === 'asc' ? '▲' : '▼';
     sortIndicator.classList.add('sorted');
-  } else {
-    sortIndicator.textContent = '⇅';
   }
 
   labelWrap.append(nameSpan, sortIndicator);
-  inner.append(labelWrap, typeSpan);
+
+  const typeSpan = document.createElement('span');
+  typeSpan.className = 'th-type';
+  typeSpan.textContent = col.type;
+
+  const filterBtn = document.createElement('button');
+  filterBtn.type = 'button';
+  filterBtn.className = 'th-filter-btn';
+  filterBtn.textContent = '▾';
+  filterBtn.title = `Filter & sort ${col.name}`;
+  filterBtn.setAttribute('aria-label', `Filter ${col.name}`);
+  if (isColumnFiltered(col.name)) {
+    filterBtn.classList.add('filtered');
+  }
+  filterBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    openFilterPopover(filterBtn, col);
+  });
+
+  inner.append(labelWrap, typeSpan, filterBtn);
 
   const resizeHandle = document.createElement('span');
   resizeHandle.className = 'resize-handle';
-  resizeHandle.title = 'Drag to resize column';
+  resizeHandle.title = 'Drag to resize · Double-click to auto-fit';
   resizeHandle.addEventListener('mousedown', (e) => startColumnResize(e, col.name));
+  resizeHandle.addEventListener('dblclick', (e) => {
+    e.stopPropagation();
+    autoFitColumn(colIdx);
+  });
 
   th.append(inner, resizeHandle);
   return th;
@@ -529,13 +802,15 @@ function renderGrid(data: PageResponse): void {
   }
 
   const thead = document.createElement('thead');
-  const headerRow = document.createElement('tr');
 
+  // Column header row
+  const headerRow = document.createElement('tr');
   const cornerTh = document.createElement('th');
   cornerTh.className = 'row-num-col sticky-corner';
   cornerTh.style.width = `${ROW_NUM_WIDTH}px`;
   cornerTh.style.minWidth = `${ROW_NUM_WIDTH}px`;
   cornerTh.textContent = '#';
+  cornerTh.title = 'Row number (drag row bottom edge to resize height)';
   headerRow.appendChild(cornerTh);
 
   data.columns.forEach((col, colIdx) => {
@@ -543,6 +818,7 @@ function renderGrid(data: PageResponse): void {
   });
   thead.appendChild(headerRow);
 
+  // Optional inline per-column filter row
   if (showColumnFilters) {
     const filterRow = document.createElement('tr');
     filterRow.className = 'filter-row';
@@ -581,6 +857,7 @@ function renderGrid(data: PageResponse): void {
   }
 
   let inputToFocus: HTMLInputElement | null = null;
+  let shouldSelectAll = true;
   const tbody = document.createElement('tbody');
 
   if (data.rows.length === 0) {
@@ -596,6 +873,11 @@ function renderGrid(data: PageResponse): void {
   } else {
     data.rows.forEach((row, rIdx) => {
       const tr = document.createElement('tr');
+      const rHeight = getRowHeight(row.sourceIndex);
+      tr.style.height = `${rHeight}px`;
+      if (rHeight > 34) {
+        tr.classList.add('row-tall');
+      }
       if (selectedRowIdx === rIdx) {
         tr.classList.add('row-selected');
       }
@@ -604,12 +886,13 @@ function renderGrid(data: PageResponse): void {
       const numTd = document.createElement('td');
       numTd.className = 'row-num-col';
       numTd.textContent = String(row.sourceIndex + 1);
-      numTd.title = 'Click to select row · Double-click to copy row (TSV)';
+      numTd.title = 'Click to select row · Double-click to copy row (TSV) · Drag bottom edge to resize height';
       numTd.addEventListener('click', () => {
         editingCell = null;
         selectedRowIdx = rIdx;
         selectedColIdx = null;
         updateToolbarState();
+        updateFormulaBar();
         renderGrid(data);
         renderStatus(data);
       });
@@ -617,6 +900,18 @@ function renderGrid(data: PageResponse): void {
         const tsv = row.cells.map(serializeForClipboard).join('\t');
         copyText(tsv, `row ${row.sourceIndex + 1}`);
       });
+
+      const rowResizeHandle = document.createElement('span');
+      rowResizeHandle.className = 'row-resize-handle';
+      rowResizeHandle.title = 'Drag to resize row height · Double-click to reset';
+      rowResizeHandle.addEventListener('mousedown', (e) => startRowResize(e, row.sourceIndex, tr));
+      rowResizeHandle.addEventListener('dblclick', (e) => {
+        e.stopPropagation();
+        rowHeights.delete(row.sourceIndex);
+        tr.style.height = `${defaultRowHeight}px`;
+        tr.classList.toggle('row-tall', defaultRowHeight > 34);
+      });
+      numTd.appendChild(rowResizeHandle);
       tr.appendChild(numTd);
 
       data.columns.forEach((col, cIdx) => {
@@ -640,7 +935,9 @@ function renderGrid(data: PageResponse): void {
           const input = document.createElement('input');
           input.type = 'text';
           input.className = 'cell-editor-input';
-          input.value = val === null ? '' : String(val);
+          const seeded = editingCell?.seed !== undefined;
+          input.value = seeded ? editingCell!.seed! : val === null ? '' : String(val);
+          shouldSelectAll = !seeded;
           input.setAttribute('aria-label', `Edit ${col.name} row ${row.sourceIndex + 1}`);
 
           let finished = false;
@@ -669,6 +966,7 @@ function renderGrid(data: PageResponse): void {
                 value: nextVal,
               });
             }
+            updateFormulaBar();
             renderGrid(data);
             renderStatus(data);
           };
@@ -695,7 +993,7 @@ function renderGrid(data: PageResponse): void {
         } else {
           td.textContent = formatCellDisplay(val, col.type);
           td.title = data.editable
-            ? `${val === null ? 'null' : String(val)} (double-click or F2 to edit)`
+            ? `${val === null ? 'null' : String(val)} (type, double-click, or F2 to edit)`
             : val === null
               ? 'null'
               : String(val);
@@ -717,6 +1015,7 @@ function renderGrid(data: PageResponse): void {
             selectedRowIdx = rIdx;
             selectedColIdx = cIdx;
             updateToolbarState();
+            updateFormulaBar();
             renderGrid(data);
             renderStatus(data);
           });
@@ -739,8 +1038,13 @@ function renderGrid(data: PageResponse): void {
   grid.replaceChildren(colgroup, thead, tbody);
 
   if (inputToFocus) {
-    (inputToFocus as HTMLInputElement).focus();
-    (inputToFocus as HTMLInputElement).select();
+    const inp = inputToFocus as HTMLInputElement;
+    inp.focus();
+    if (shouldSelectAll) {
+      inp.select();
+    } else {
+      inp.setSelectionRange(inp.value.length, inp.value.length);
+    }
     return;
   }
 
@@ -757,6 +1061,7 @@ function renderGrid(data: PageResponse): void {
   }
 }
 
+// ---------- Event Listeners ----------
 searchInput.addEventListener('input', () => {
   search = searchInput.value;
   offset = 0;
@@ -780,8 +1085,10 @@ clearFiltersBtn.addEventListener('click', () => {
   search = '';
   searchInput.value = '';
   columnFilters = {};
+  columnValueFilters = {};
   offset = 0;
   editingCell = null;
+  closeFilterPopover();
   updateToolbarState();
   requestPage();
 });
@@ -791,6 +1098,38 @@ toggleStickyBtn.addEventListener('click', () => {
   updateToolbarState();
   if (currentData) {
     renderGrid(currentData);
+  }
+});
+
+rowHeightSelect.addEventListener('change', () => {
+  defaultRowHeight = Number(rowHeightSelect.value) || 26;
+  rowHeights.clear();
+  if (currentData) {
+    renderGrid(currentData);
+  }
+});
+
+formulaInput.addEventListener('keydown', (e) => {
+  if (!currentData || !currentData.editable || selectedRowIdx === null || selectedColIdx === null) {
+    return;
+  }
+  if (e.key === 'Enter') {
+    e.preventDefault();
+    const row = currentData.rows[selectedRowIdx];
+    const col = currentData.columns[selectedColIdx];
+    if (row && col) {
+      vscode.postMessage({
+        type: 'editCell',
+        sourceIndex: row.sourceIndex,
+        column: col.name,
+        value: formulaInput.value,
+      });
+    }
+    formulaInput.blur();
+  } else if (e.key === 'Escape') {
+    e.preventDefault();
+    updateFormulaBar();
+    formulaInput.blur();
   }
 });
 
@@ -817,6 +1156,7 @@ refreshBtn.addEventListener('click', () => {
   selectedRowIdx = null;
   selectedColIdx = null;
   editingCell = null;
+  closeFilterPopover();
   requestPage('refresh');
 });
 
@@ -849,6 +1189,7 @@ exportBtn.addEventListener('click', () => {
     type: 'exportCsv',
     search,
     columnFilters,
+    columnValueFilters,
     sort,
   });
 });
@@ -891,7 +1232,101 @@ pageInput.addEventListener('change', () => {
   requestPage();
 });
 
+// AutoFilter popover actions
+fpCloseBtn.addEventListener('click', closeFilterPopover);
+
+fpSortAsc.addEventListener('click', () => {
+  if (!activeFilterCol) return;
+  sort = { column: activeFilterCol, direction: 'asc' };
+  offset = 0;
+  closeFilterPopover();
+  requestPage();
+});
+
+fpSortDesc.addEventListener('click', () => {
+  if (!activeFilterCol) return;
+  sort = { column: activeFilterCol, direction: 'desc' };
+  offset = 0;
+  closeFilterPopover();
+  requestPage();
+});
+
+fpSortClear.addEventListener('click', () => {
+  if (sort?.column === activeFilterCol) {
+    sort = null;
+    offset = 0;
+    requestPage();
+  }
+  closeFilterPopover();
+});
+
+fpValueSearch.addEventListener('input', () => {
+  if (!activeFilterCol) return;
+  const colName = activeFilterCol;
+  if (fpSearchTimer !== null) {
+    window.clearTimeout(fpSearchTimer);
+  }
+  fpSearchTimer = window.setTimeout(() => {
+    requestColumnValues(colName, fpValueSearch.value);
+  }, 140);
+});
+
+fpSelectAll.addEventListener('click', () => {
+  fpAllMode = true;
+  fpSelectedTokens.clear();
+  renderFilterValueList();
+});
+
+fpSelectNone.addEventListener('click', () => {
+  fpAllMode = false;
+  fpSelectedTokens.clear();
+  renderFilterValueList();
+});
+
+fpResetBtn.addEventListener('click', () => {
+  if (!activeFilterCol) return;
+  delete columnFilters[activeFilterCol];
+  delete columnValueFilters[activeFilterCol];
+  offset = 0;
+  closeFilterPopover();
+  updateToolbarState();
+  requestPage();
+});
+
+fpApplyBtn.addEventListener('click', () => {
+  if (!activeFilterCol) return;
+  const cond = fpConditionInput.value.trim();
+  if (cond) {
+    columnFilters[activeFilterCol] = cond;
+  } else {
+    delete columnFilters[activeFilterCol];
+  }
+
+  if (fpAllMode) {
+    delete columnValueFilters[activeFilterCol];
+  } else {
+    columnValueFilters[activeFilterCol] = Array.from(fpSelectedTokens);
+  }
+
+  offset = 0;
+  closeFilterPopover();
+  updateToolbarState();
+  requestPage();
+});
+
+document.addEventListener('mousedown', (e) => {
+  if (filterPopover.hidden) return;
+  const target = e.target as Node;
+  if (!filterPopover.contains(target) && !(target as Element).closest?.('.th-filter-btn')) {
+    closeFilterPopover();
+  }
+});
+
 window.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && !filterPopover.hidden) {
+    closeFilterPopover();
+    return;
+  }
   const tag = (e.target as HTMLElement | null)?.tagName;
   if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') {
     return;
@@ -921,7 +1356,12 @@ window.addEventListener('keydown', (e) => {
     return;
   }
 
-  if (e.key === 'ArrowDown' || e.key === 'ArrowUp' || e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+  if (
+    e.key === 'ArrowDown' ||
+    e.key === 'ArrowUp' ||
+    e.key === 'ArrowLeft' ||
+    e.key === 'ArrowRight'
+  ) {
     e.preventDefault();
     let r = selectedRowIdx ?? 0;
     let c = selectedColIdx ?? 0;
@@ -932,12 +1372,26 @@ window.addEventListener('keydown', (e) => {
     selectedRowIdx = r;
     selectedColIdx = c;
     updateToolbarState();
+    updateFormulaBar();
     renderGrid(currentData);
     renderStatus(currentData);
+    return;
+  }
+
+  // Excel-style direct type-to-edit on a selected editable cell
+  if (
+    currentData.editable &&
+    selectedRowIdx !== null &&
+    selectedColIdx !== null &&
+    !e.ctrlKey &&
+    !e.metaKey &&
+    !e.altKey &&
+    e.key.length === 1
+  ) {
+    e.preventDefault();
+    startEditing(selectedRowIdx, selectedColIdx, e.key);
   }
 });
-
-let pendingSelectLastRow = false;
 
 window.addEventListener('message', (event: MessageEvent<ExtensionMessage>) => {
   const msg = event.data;
@@ -977,10 +1431,21 @@ window.addEventListener('message', (event: MessageEvent<ExtensionMessage>) => {
       }
 
       updateToolbarState();
+      updateFormulaBar();
       renderGrid(msg.data);
       renderPager(msg.data);
       renderStatus(msg.data);
       renderSchemaDrawer(msg.data);
+      break;
+    }
+    case 'columnValues': {
+      if (msg.requestId < latestValuesRequestId || msg.data.column !== activeFilterCol) {
+        return;
+      }
+      fpOptions = msg.data.values;
+      fpTotalUnique = msg.data.totalUnique;
+      fpTruncated = msg.data.truncated;
+      renderFilterValueList();
       break;
     }
     case 'documentChanged': {
@@ -1011,6 +1476,7 @@ window.addEventListener('message', (event: MessageEvent<ExtensionMessage>) => {
     case 'editError': {
       showToast(msg.message);
       if (currentData) {
+        updateFormulaBar();
         renderGrid(currentData);
         renderStatus(currentData);
       }
@@ -1029,4 +1495,5 @@ window.addEventListener('message', (event: MessageEvent<ExtensionMessage>) => {
 });
 
 updateToolbarState();
+updateFormulaBar();
 vscode.postMessage({ type: 'ready' });

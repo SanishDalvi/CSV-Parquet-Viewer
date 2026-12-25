@@ -1,8 +1,8 @@
 {
   "name": "parquet-csv-viewer",
   "displayName": "Parquet & CSV Viewer",
-  "description": "Fast Excel-style spreadsheet viewer for CSV, TSV, and binary Parquet files with sorting, filtering, column statistics, row-group metadata, and CSV export.",
-  "version": "0.2.0",
+  "description": "Open Parquet, CSV, and TSV files directly as editable Excel-like tables in VS Code—no Python or Jupyter required.",
+  "version": "0.2.1",
   "publisher": "SanishDalvi",
   "license": "MIT",
   "icon": "media/icon.png",
@@ -10,20 +10,26 @@
     "vscode": "^1.85.0"
   },
   "categories": [
-    "Visualization",
     "Data Science",
-    "Formatters"
+    "Visualization",
+    "Other"
   ],
   "keywords": [
     "parquet",
     "csv",
     "tsv",
-    "excel",
-    "spreadsheet",
-    "table",
-    "data",
     "viewer",
-    "schema"
+    "table",
+    "data science",
+    "data engineering",
+    "arrow",
+    "pandas",
+    "duckdb",
+    "preview",
+    "spreadsheet",
+    "dataset",
+    "excel",
+    "editor"
   ],
   "activationEvents": [],
   "main": "./dist/extension.js",
@@ -129,12 +135,12 @@
     "tsx": "^4.21.0",
     "typescript": "^5.8.2"
   },
-"repository": {
-  "type": "git",
-  "url": "https://github.com/SanishDalvi/CSV-Parquet-Viewer.git"
-},
-"homepage": "https://github.com/SanishDalvi/CSV-Parquet-Viewer#readme",
-"bugs": {
-  "url": "https://github.com/SanishDalvi/CSV-Parquet-Viewer/issues"
-}
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/SanishDalvi/CSV-Parquet-Viewer.git"
+  },
+  "homepage": "https://github.com/SanishDalvi/CSV-Parquet-Viewer#readme",
+  "bugs": {
+    "url": "https://github.com/SanishDalvi/CSV-Parquet-Viewer/issues"
+  }
 }

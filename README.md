@@ -1,121 +1,67 @@
-# Parquet & CSV Viewer for VS Code
+# Parquet & CSV Viewer
 
-A lightweight, theme-native VS Code extension that opens `.csv`, `.tsv`, and binary `.parquet` files in a fast Excel-style spreadsheet view—with sorting, filtering, column statistics, Parquet row-group inspection, and CSV export.
+**Open Parquet, CSV, and TSV files directly as editable, Excel-like tables in VS Code—no Python environment, pandas, DuckDB, or Jupyter required.**
+
+![Parquet & CSV Viewer Demo](assets/demo.gif)
+
+## Why Developers Use It
+
+- **Instant & lightweight** — powered by pure JavaScript (`hyparquet`, `hyparquet-writer`, and `papaparse`) with zero external runtimes, Python setup, or network calls.
+- **Excel-like workflow** — edit cells directly, drag to resize both columns and rows, filter by checkbox values, and save straight back to disk with `Ctrl+S`.
+- **Native VS Code look** — styled with VS Code theme variables for Dark, Light, and High Contrast themes.
 
 ## Features
 
-- **Excel-style grid** for `.csv`, `.tsv`, and `.parquet` files directly inside VS Code
-- **Theme-native UI** built with VS Code CSS theme variables (works across Dark, Light, and High Contrast themes)
-- **Sorting** — click any column header to cycle ascending → descending → unsorted (nulls stay at the bottom)
-- **Global search & per-column filters** — supports substring matching, `null` / `notnull`, and numeric comparisons (`>`, `>=`, `<`, `<=`, `=`, `!=`)
-- **Pagination** — 50, 100, 250, or 500 rows per page with direct page jump
-- **Resizable & sticky columns** — drag column dividers to resize; optionally freeze the first column while scrolling
-- **Schema & Metadata drawer** — inferred/Parquet types, null counts & fill bars, distinct counts, min/max values, plus Parquet row-group & codec breakdowns
-- **Clipboard & keyboard navigation** — arrow keys move cell selection; `Ctrl/Cmd+C` or double-click copies cells or rows (TSV)
-- **Export CSV** — save the full or filtered/sorted view to a CSV file
-- **Inline spreadsheet editing** — double-click any cell (or press `F2` / `Enter`) to edit, add (`+ Row`) or delete rows, highlight unsaved changes, and save with `Ctrl+S` / `Cmd+S`
-- **Full VS Code Undo / Redo / Save As / Revert** — powered by `CustomEditorProvider` (preserves TSV delimiters and round-trips binary Parquet via `hyparquet-writer`)
-- **Truncated Parquet safety** — huge Parquet files exceeding `maxParquetPreviewRows` stay safely read-only so partial previews can never overwrite full files
-- **One-click raw text view** — switch back to VS Code's standard text editor via **Open as Text**
-- **Security & reliability** — nonce-based CSP, zero network requests, safe DOM rendering, and hot-exit backup support
+- **Inline Excel-style Editing**
+  - Edit any cell by **typing directly**, **double-clicking**, or pressing **`F2` / `Enter`**
+  - Edit long values in the **Formula Bar** (`A1`, `B5`, `fx`) above the grid
+  - Press **`Enter`** to commit & move down, **`Tab` / `Shift+Tab`** to move right/left, **`Esc`** to cancel
+  - Add rows (**`+ Row`**) and delete selected rows (**`Delete Row`**)
+  - Full VS Code **Undo (`Ctrl+Z`)**, **Redo (`Ctrl+Y`)**, dirty tab indicator, highlighted modified cells, **Save (`Ctrl+S`)**, **Save As** (including Parquet → CSV/TSV), **Revert File**, and hot-exit backup
+  - Preserves TSV delimiters on `.tsv` files and writes real binary Parquet via `hyparquet-writer` with strict type validation (`INT64`, `INT32`, `FLOAT64`, `BOOLEAN`, `TIMESTAMP`, `STRING`)
+  - Large Parquet files exceeding `maxParquetPreviewRows` stay safely read-only so partial previews can never overwrite full files
+- **Excel-style AutoFilter & Sorting**
+  - Click the **`▾`** dropdown inside any column header to sort ascending/descending, search unique values, select/clear values with **checkboxes and counts** (including `(Blanks)`), or apply a condition filter
+  - Toggle the inline **Filters** row for fast per-column filtering (`>`, `>=`, `<`, `<=`, `=`, `!=`, `null`, `notnull`, or substring match)
+  - Global search across all columns
+  - Null values stay pinned to the bottom when sorting
+- **Column Width & Row Height Resizing**
+  - Drag column dividers to resize widths, or **double-click a column divider to auto-fit**
+  - Drag the bottom edge of any row number (`#`) cell to resize individual row heights (`20px–240px`, with text wrapping for tall rows) or **double-click to reset**
+  - Quick toolbar **Row Height** selector (`Compact 22px`, `Default 26px`, `Medium 34px`, `Tall 48px`)
+  - Toggle **Freeze Col 1** to pin the first column while scrolling horizontally
+- **Schema & Parquet Metadata Inspector**
+  - View column types, distinct counts, null counts with fill bars, and min/max bounds
+  - Inspect Parquet version, writer, row groups, compression codecs, and compression ratios
+- **Navigation, Copy & Export**
+  - Pagination (`50`, `100`, `250`, or `500` rows per page) with direct page jump
+  - Arrow-key cell navigation and `Ctrl/Cmd+C` (or double-click row `#`) to copy cells or TSV rows
+  - **Export CSV** saves the full or filtered/sorted view to a new `.csv` file
+  - **Open as Text** switches back to VS Code's standard text editor in one click
+
+## Usage
+
+1. Click any **`.parquet`**, **`.csv`**, or **`.tsv`** file in VS Code — it opens directly as an interactive table.
+2. If a file opens as plain text, right-click it → **Open With…** → **Sheet Viewer (Excel Format)** (or run **`Parquet & CSV Viewer: Open in Sheet Viewer (Excel Format)`** from the Command Palette).
+3. Click **`▾`** on any column header for Excel-style checkbox filters and sorting, or click a cell and type / press **`F2`** to edit.
+4. Press **`Ctrl+S`** (`Cmd+S` on macOS) to save your changes.
 
 ## Extension Settings
 
 | Setting | Default | Description |
 | --- | --- | --- |
 | `parquetCsvViewer.defaultPageSize` | `100` | Default rows per page (`50`, `100`, `250`, or `500`). |
-| `parquetCsvViewer.maxParquetPreviewRows` | `50000` | Maximum number of Parquet rows loaded into memory for instant sorting and filtering. |
+| `parquetCsvViewer.maxParquetPreviewRows` | `50000` | Maximum Parquet rows loaded into memory for instant sorting, filtering, and editing. |
 | `parquetCsvViewer.stickyFirstColumn` | `true` | Freeze the first data column while scrolling horizontally. |
 
-## Project Structure
+## Contributing & Issues
 
-```text
-.
-├── .github/
-│   ├── ISSUE_TEMPLATE/
-│   ├── PULL_REQUEST_TEMPLATE.md
-│   └── workflows/
-│       ├── ci.yml
-│       └── release.yml
-├── .vscode/
-│   ├── launch.json
-│   └── tasks.json
-├── media/
-│   └── icon.png
-├── src/
-│   ├── readers/
-│   │   ├── csvReader.ts
-│   │   ├── parquetReader.ts
-│   │   └── types.ts
-│   ├── utils/
-│   │   ├── tableEngine.ts
-│   │   └── tableEngine.test.ts
-│   ├── webview/
-│   │   ├── main.ts
-│   │   └── styles.css
-│   ├── extension.ts
-│   └── tableProvider.ts
-├── esbuild.js
-├── package.json
-├── tsconfig.json
-└── tsconfig.webview.json
-```
+Contributions, bug reports, and feature requests are welcome!
 
-## Local Development
-
-**Prerequisites:** Node.js 20+ and npm (or VS Code 1.85+)
-
-```bash
-npm install
-npm run check-types
-npm test
-npm run compile
-```
-
-Then open this folder in VS Code and press **`F5`** to launch the Extension Development Host. Open any `.csv`, `.tsv`, or `.parquet` file to view it in spreadsheet format.
-
-## Packaging & Publishing
-
-Before publishing publicly, update the placeholder metadata in `package.json`:
-
-- `publisher` — your VS Code Marketplace / Open VSX publisher ID
-- `repository.url`, `homepage`, and `bugs.url` — your GitHub repository URL
-
-### Build a local `.vsix` package
-
-```bash
-npm run build
-npm run package
-```
-
-Install the generated `.vsix` file locally in VS Code:
-
-```bash
-code --install-extension parquet-csv-viewer-0.1.0.vsix
-```
-
-### Publish to VS Code Marketplace & Open VSX
-
-```bash
-# VS Code Marketplace
-npx @vscode/vsce login <your-publisher-id>
-npm run publish:marketplace
-
-# Open VSX Registry (VSCodium, etc.)
-npx ovsx publish -p <your-openvsx-token>
-```
-
-### Automated CI/CD Releases
-
-This repository includes GitHub Actions workflows:
-
-- **`CI`** (`.github/workflows/ci.yml`) runs type-checking, unit tests, production build, and `.vsix` packaging on every push and pull request.
-- **`Release`** (`.github/workflows/release.yml`) runs on version tags (`v*`), attaches the `.vsix` to a GitHub Release, and publishes to VS Code Marketplace / Open VSX when `VSCE_PAT` / `OVSX_PAT` repository secrets are configured.
-
-## Contributing
-
-Contributions are welcome! Please read `CONTRIBUTING.md` and `CODE_OF_CONDUCT.md` before opening a pull request.
+- **Source code:** [github.com/SanishDalvi/CSV-Parquet-Viewer](https://github.com/SanishDalvi/CSV-Parquet-Viewer)
+- **Report a bug or request a feature:** [GitHub Issues](https://github.com/SanishDalvi/CSV-Parquet-Viewer/issues)
+- **Enjoying this extension?** Please consider leaving a rating or review on the [VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=SanishDalvi.parquet-csv-viewer) — it helps other developers discover the project!
 
 ## License
 
-MIT License — see `LICENSE` for details.
+[MIT](LICENSE)

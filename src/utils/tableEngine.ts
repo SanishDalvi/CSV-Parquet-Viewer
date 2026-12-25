@@ -2,6 +2,9 @@ import type {
   CellValue,
   ColumnFilters,
   ColumnSchema,
+  ColumnValueFilters,
+  ColumnValueOption,
+  ColumnValuesResponse,
   DisplayRow,
   LogicalColumnType,
   PageRequest,
@@ -12,6 +15,15 @@ import type {
   TableDocument,
   TableRow,
 } from '../readers/types';
+
+export const NULL_FILTER_TOKEN = '\0__NULL__\0';
+
+export function getCellFilterToken(value: CellValue, type?: LogicalColumnType): string {
+  if (isNullish(value)) {
+    return NULL_FILTER_TOKEN;
+  }
+  return formatCellValue(value, type);
+}
 
 export function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes < 0) return '0 B';
@@ -145,9 +157,14 @@ export function filterRows(
   columns: ColumnSchema[],
   globalQuery: string,
   columnFilters: ColumnFilters,
+  columnValueFilters?: ColumnValueFilters,
 ): DisplayRow[] {
   const query = globalQuery.trim().toLowerCase();
   const activeColFilters = Object.entries(columnFilters).filter(([, v]) => v.trim().length > 0);
+  const activeValueFilters = Object.entries(columnValueFilters ?? {}).map(
+    ([colName, tokens]) =>
+      [colName, new Set(tokens), columns.find((c) => c.name === colName)?.type] as const,
+  );
   const colNames = columns.map((c) => c.name);
 
   const result: DisplayRow[] = [];
@@ -178,9 +195,74 @@ export function filterRows(
     }
     if (!colOk) continue;
 
+    for (let vf = 0; vf < activeValueFilters.length; vf++) {
+      const [colName, allowedSet, colType] = activeValueFilters[vf];
+      if (!allowedSet.has(getCellFilterToken(row[colName], colType))) {
+        colOk = false;
+        break;
+      }
+    }
+    if (!colOk) continue;
+
     result.push({ sourceIndex: i, data: row });
   }
   return result;
+}
+
+export function collectColumnValues(
+  rows: TableRow[],
+  columns: ColumnSchema[],
+  colName: string,
+  search = '',
+  limit = 200,
+): ColumnValuesResponse {
+  const col = columns.find((c) => c.name === colName);
+  const counts = new Map<string, { label: string; count: number; isNull: boolean }>();
+
+  for (let i = 0; i < rows.length; i++) {
+    const val = rows[i][colName];
+    const isNull = isNullish(val);
+    const token = isNull ? NULL_FILTER_TOKEN : formatCellValue(val, col?.type);
+    const existing = counts.get(token);
+    if (existing) {
+      existing.count++;
+    } else {
+      counts.set(token, {
+        label: isNull ? '(Blanks)' : token,
+        count: 1,
+        isNull,
+      });
+    }
+  }
+
+  const query = search.trim().toLowerCase();
+  const entries: ColumnValueOption[] = [];
+  for (const [token, info] of counts.entries()) {
+    if (query && !info.label.toLowerCase().includes(query)) {
+      continue;
+    }
+    entries.push({
+      token,
+      label: info.label,
+      count: info.count,
+      isNull: info.isNull,
+    });
+  }
+
+  entries.sort((a, b) => {
+    if (a.isNull && !b.isNull) return 1;
+    if (!a.isNull && b.isNull) return -1;
+    return a.label.localeCompare(b.label, undefined, { numeric: true, sensitivity: 'base' });
+  });
+
+  const safeLimit = Math.max(1, limit);
+  const truncated = entries.length > safeLimit;
+  return {
+    column: colName,
+    values: truncated ? entries.slice(0, safeLimit) : entries,
+    totalUnique: counts.size,
+    truncated,
+  };
 }
 
 function compareValues(a: CellValue, b: CellValue, type?: LogicalColumnType): number {
@@ -270,6 +352,7 @@ export function queryDocumentPage(doc: TableDocument, req: PageRequest): PageRes
     doc.columns,
     req.search ?? '',
     req.columnFilters ?? {},
+    req.columnValueFilters,
   );
   const sorted = sortDisplayRows(filtered, req.sort ?? null, doc.columns);
   const safeLimit = Math.max(1, Math.min(1000, Math.floor(req.limit) || 100));

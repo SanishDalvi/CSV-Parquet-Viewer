@@ -5,6 +5,7 @@ import { CsvTableReader } from './readers/csvReader';
 import { ParquetTableReader } from './readers/parquetReader';
 import type {
   ColumnFilters,
+  ColumnValueFilters,
   FileFormat,
   PageRequest,
   SortConfig,
@@ -20,6 +21,7 @@ type WebviewMessage =
       limit: number;
       search?: string;
       columnFilters?: ColumnFilters;
+      columnValueFilters?: ColumnValueFilters;
       sort?: SortConfig | null;
     }
   | {
@@ -29,7 +31,14 @@ type WebviewMessage =
       limit: number;
       search?: string;
       columnFilters?: ColumnFilters;
+      columnValueFilters?: ColumnValueFilters;
       sort?: SortConfig | null;
+    }
+  | {
+      type: 'getColumnValues';
+      requestId: number;
+      column: string;
+      search?: string;
     }
   | {
       type: 'editCell';
@@ -47,6 +56,7 @@ type WebviewMessage =
       type: 'exportCsv';
       search?: string;
       columnFilters?: ColumnFilters;
+      columnValueFilters?: ColumnValueFilters;
       sort?: SortConfig | null;
     }
   | { type: 'openAsText' };
@@ -216,6 +226,7 @@ export class TableEditorProvider implements vscode.CustomEditorProvider<TableDoc
       limit: number;
       search?: string;
       columnFilters?: ColumnFilters;
+      columnValueFilters?: ColumnValueFilters;
       sort?: SortConfig | null;
     }) => {
       try {
@@ -224,6 +235,7 @@ export class TableEditorProvider implements vscode.CustomEditorProvider<TableDoc
           limit: msg.limit,
           search: msg.search,
           columnFilters: msg.columnFilters,
+          columnValueFilters: msg.columnValueFilters,
           sort: msg.sort,
         };
         const data = await document.reader.readPage(req);
@@ -255,6 +267,20 @@ export class TableEditorProvider implements vscode.CustomEditorProvider<TableDoc
         }
         case 'requestPage': {
           await sendPage(raw);
+          break;
+        }
+        case 'getColumnValues': {
+          try {
+            const payload = await document.reader.getColumnValues(raw.column, raw.search ?? '', 200);
+            await webview.postMessage({
+              type: 'columnValues',
+              requestId: raw.requestId,
+              data: payload,
+            });
+          } catch (err) {
+            const message = err instanceof Error ? err.message : String(err);
+            await webview.postMessage({ type: 'editError', message });
+          }
           break;
         }
         case 'refresh': {
@@ -364,7 +390,8 @@ export class TableEditorProvider implements vscode.CustomEditorProvider<TableDoc
           try {
             const hasFilter =
               Boolean(raw.search?.trim()) ||
-              Object.values(raw.columnFilters ?? {}).some((v) => v.trim().length > 0);
+              Object.values(raw.columnFilters ?? {}).some((v) => v.trim().length > 0) ||
+              Object.keys(raw.columnValueFilters ?? {}).length > 0;
             const baseName = path.basename(document.uri.fsPath, path.extname(document.uri.fsPath));
             const suggestedName = hasFilter ? `${baseName}-filtered.csv` : `${baseName}.csv`;
             const defaultUri = vscode.Uri.file(
@@ -381,6 +408,7 @@ export class TableEditorProvider implements vscode.CustomEditorProvider<TableDoc
             const csv = await document.reader.exportCsv({
               search: raw.search,
               columnFilters: raw.columnFilters,
+              columnValueFilters: raw.columnValueFilters,
               sort: raw.sort,
             });
             await vscode.workspace.fs.writeFile(target, Buffer.from(csv, 'utf8'));
@@ -442,6 +470,12 @@ export class TableEditorProvider implements vscode.CustomEditorProvider<TableDoc
         <button id="toggleFilters" type="button" title="Toggle per-column filter row">Filters</button>
         <button id="clearFilters" type="button" title="Clear search and column filters" hidden>Clear</button>
         <button id="toggleSticky" type="button" title="Freeze first column while scrolling">Freeze Col 1</button>
+        <select id="rowHeightSelect" aria-label="Row height" title="Default row height">
+          <option value="22">Compact (22px)</option>
+          <option value="26" selected>Default (26px)</option>
+          <option value="34">Medium (34px)</option>
+          <option value="48">Tall (48px)</option>
+        </select>
       </div>
       <div class="toolbar-group">
         <button id="addRowBtn" type="button" title="Append a new empty row">+ Row</button>
@@ -453,6 +487,12 @@ export class TableEditorProvider implements vscode.CustomEditorProvider<TableDoc
         <button id="openTextBtn" type="button" title="Open file in standard text editor">Open as Text</button>
       </div>
     </header>
+
+    <div id="formulaBar" aria-label="Active cell formula bar">
+      <div id="cellRefBox" title="Active cell reference">—</div>
+      <div class="fx-badge" aria-hidden="true">fx</div>
+      <input id="formulaInput" type="text" placeholder="Select a cell to view or edit its value..." aria-label="Active cell value" disabled />
+    </div>
 
     <div id="noticeBar" class="notice-bar" hidden></div>
 
@@ -504,6 +544,35 @@ export class TableEditorProvider implements vscode.CustomEditorProvider<TableDoc
       <div id="statusLeft">Ready</div>
       <div id="statusRight"></div>
     </footer>
+
+    <div id="filterPopover" role="dialog" aria-label="Column filter" hidden>
+      <div class="fp-header">
+        <span id="fpTitle">Filter column</span>
+        <button id="fpCloseBtn" type="button" aria-label="Close filter">×</button>
+      </div>
+      <div class="fp-sort-actions">
+        <button id="fpSortAsc" type="button">▲ Sort Ascending</button>
+        <button id="fpSortDesc" type="button">▼ Sort Descending</button>
+        <button id="fpSortClear" type="button">Clear Sort</button>
+      </div>
+      <div class="fp-section">
+        <label class="fp-label" for="fpConditionInput">Condition (e.g. &gt;100, null, text)</label>
+        <input id="fpConditionInput" type="text" placeholder="Filter by condition or text..." />
+      </div>
+      <div class="fp-section fp-values-section">
+        <input id="fpValueSearch" type="search" placeholder="Search values..." aria-label="Search unique values" />
+        <div class="fp-select-actions">
+          <button id="fpSelectAll" type="button">Select All</button>
+          <button id="fpSelectNone" type="button">Clear All</button>
+          <span id="fpValueMeta" class="fp-meta"></span>
+        </div>
+        <div id="fpValueList" class="fp-value-list"></div>
+      </div>
+      <div class="fp-footer">
+        <button id="fpResetBtn" type="button">Clear Filter</button>
+        <button id="fpApplyBtn" type="button" class="primary">Apply</button>
+      </div>
+    </div>
 
     <div id="toast" role="status" aria-live="polite" hidden></div>
 

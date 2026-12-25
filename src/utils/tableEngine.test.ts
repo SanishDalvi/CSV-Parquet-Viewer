@@ -12,6 +12,8 @@ import {
 } from '../readers/parquetReader';
 import type { ColumnSchema, TableRow } from '../readers/types';
 import {
+  NULL_FILTER_TOKEN,
+  collectColumnValues,
   computeColumnStats,
   filterRows,
   formatBytes,
@@ -237,6 +239,44 @@ test('CsvTableReader supports edit, add row, delete row, undo, and TSV serializa
   } finally {
     await fs.promises.rm(tmpDir, { recursive: true, force: true });
   }
+});
+
+test('collectColumnValues and columnValueFilters support Excel checkbox filters and blanks', () => {
+  const rows: TableRow[] = [
+    { id: 1, name: 'Alpha', score: 0.9, active: true },
+    { id: 2, name: 'null', score: null, active: false },
+    { id: 3, name: null, score: 0.4, active: true },
+    { id: 4, name: 'Alpha', score: 0.7, active: true },
+  ];
+  const cols: ColumnSchema[] = [
+    { name: 'id', type: 'INT64', nullable: false, nullCount: 0, distinctCount: 4 },
+    { name: 'name', type: 'UTF8', nullable: true, nullCount: 1, distinctCount: 2 },
+    { name: 'score', type: 'FLOAT64', nullable: true, nullCount: 1, distinctCount: 3 },
+    { name: 'active', type: 'BOOLEAN', nullable: false, nullCount: 0, distinctCount: 2 },
+  ];
+
+  const facets = collectColumnValues(rows, cols, 'name');
+  assert.equal(facets.totalUnique, 3);
+  assert.equal(facets.values[0].label, 'Alpha');
+  assert.equal(facets.values[0].count, 2);
+  assert.equal(facets.values[1].label, 'null');
+  assert.equal(facets.values[1].isNull, false);
+  assert.equal(facets.values[2].label, '(Blanks)');
+  assert.equal(facets.values[2].token, NULL_FILTER_TOKEN);
+  assert.equal(facets.values[2].isNull, true);
+
+  // Selecting only real blanks must NOT match literal string "null"
+  const onlyBlanks = filterRows(rows, cols, '', {}, { name: [NULL_FILTER_TOKEN] });
+  assert.equal(onlyBlanks.length, 1);
+  assert.equal(onlyBlanks[0].data.id, 3);
+
+  const literalNull = filterRows(rows, cols, '', {}, { name: ['null'] });
+  assert.equal(literalNull.length, 1);
+  assert.equal(literalNull[0].data.id, 2);
+
+  // Empty selection matches zero rows
+  const noneSelected = filterRows(rows, cols, '', {}, { name: [] });
+  assert.equal(noneSelected.length, 0);
 });
 
 test('ParquetTableReader edits and round-trips real binary Parquet files', async () => {
