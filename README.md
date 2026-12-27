@@ -1,67 +1,86 @@
-# Parquet & CSV Viewer
+# Parquet, CSV & Excel Viewer & Editor
 
-**Open Parquet, CSV, and TSV files directly as editable, Excel-like tables in VS Code—no Python environment, pandas, DuckDB, or Jupyter required.**
+Edit binary **Parquet**, **CSV**, and **TSV** files directly inside VS Code like Excel—with zero Python, Jupyter, or native binary setup.
 
-![Parquet & CSV Viewer Demo](assets/demo.gif)
+[![Version](https://img.shields.io/visual-studio-marketplace/v/SanishDalvi.parquet-csv-viewer?style=flat-square&color=0078d4&label=version)](https://marketplace.visualstudio.com/items?itemName=SanishDalvi.parquet-csv-viewer)
+[![Installs](https://img.shields.io/visual-studio-marketplace/i/SanishDalvi.parquet-csv-viewer?style=flat-square&color=2ea043)](https://marketplace.visualstudio.com/items?itemName=SanishDalvi.parquet-csv-viewer)
+[![Rating](https://img.shields.io/visual-studio-marketplace/r/SanishDalvi.parquet-csv-viewer?style=flat-square&color=f59e0b)](https://marketplace.visualstudio.com/items?itemName=SanishDalvi.parquet-csv-viewer)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue?style=flat-square)](https://github.com/SanishDalvi/CSV-Parquet-Viewer/blob/HEAD/LICENSE)
 
-## Why Developers Use It
+![Parquet, CSV & Excel Viewer & Editor Demo](https://github.com/SanishDalvi/CSV-Parquet-Viewer/raw/HEAD/assets/demo.gif)
 
-- **Instant & lightweight** — powered by pure JavaScript (`hyparquet`, `hyparquet-writer`, and `papaparse`) with zero external runtimes, Python setup, or network calls.
-- **Excel-like workflow** — edit cells directly, drag to resize both columns and rows, filter by checkbox values, and save straight back to disk with `Ctrl+S`.
-- **Native VS Code look** — styled with VS Code theme variables for Dark, Light, and High Contrast themes.
+## Why Switch?
 
-## Features
+Most VS Code table extensions only let you **look** at your data—or force you to spin up Python, pandas, or Jupyter just to inspect one Parquet file. This extension lets you **open, filter, query, profile, and edit** in place in milliseconds.
 
-- **Inline Excel-style Editing**
-  - Edit any cell by **typing directly**, **double-clicking**, or pressing **`F2` / `Enter`**
-  - Edit long values in the **Formula Bar** (`A1`, `B5`, `fx`) above the grid
-  - Press **`Enter`** to commit & move down, **`Tab` / `Shift+Tab`** to move right/left, **`Esc`** to cancel
-  - Add rows (**`+ Row`**) and delete selected rows (**`Delete Row`**)
-  - Full VS Code **Undo (`Ctrl+Z`)**, **Redo (`Ctrl+Y`)**, dirty tab indicator, highlighted modified cells, **Save (`Ctrl+S`)**, **Save As** (including Parquet → CSV/TSV), **Revert File**, and hot-exit backup
-  - Preserves TSV delimiters on `.tsv` files and writes real binary Parquet via `hyparquet-writer` with strict type validation (`INT64`, `INT32`, `FLOAT64`, `BOOLEAN`, `TIMESTAMP`, `STRING`)
-  - Large Parquet files exceeding `maxParquetPreviewRows` stay safely read-only so partial previews can never overwrite full files
-- **Excel-style AutoFilter & Sorting**
-  - Click the **`▾`** dropdown inside any column header to sort ascending/descending, search unique values, select/clear values with **checkboxes and counts** (including `(Blanks)`), or apply a condition filter
-  - Toggle the inline **Filters** row for fast per-column filtering (`>`, `>=`, `<`, `<=`, `=`, `!=`, `null`, `notnull`, or substring match)
-  - Global search across all columns
-  - Null values stay pinned to the bottom when sorting
-- **Column Width & Row Height Resizing**
-  - Drag column dividers to resize widths, or **double-click a column divider to auto-fit**
-  - Drag the bottom edge of any row number (`#`) cell to resize individual row heights (`20px–240px`, with text wrapping for tall rows) or **double-click to reset**
-  - Quick toolbar **Row Height** selector (`Compact 22px`, `Default 26px`, `Medium 34px`, `Tall 48px`)
-  - Toggle **Freeze Col 1** to pin the first column while scrolling horizontally
-- **Schema & Parquet Metadata Inspector**
-  - View column types, distinct counts, null counts with fill bars, and min/max bounds
-  - Inspect Parquet version, writer, row groups, compression codecs, and compression ratios
-- **Navigation, Copy & Export**
-  - Pagination (`50`, `100`, `250`, or `500` rows per page) with direct page jump
-  - Arrow-key cell navigation and `Ctrl/Cmd+C` (or double-click row `#`) to copy cells or TSV rows
-  - **Export CSV** saves the full or filtered/sorted view to a new `.csv` file
-  - **Open as Text** switches back to VS Code's standard text editor in one click
+| Capability | Parquet, CSV & Excel Viewer & Editor | Typical Read-Only Viewers | Python / Jupyter Notebook |
+| --- | :---: | :---: | :---: |
+| **Zero setup (no Python / DuckDB / binaries)** | Yes | Often | No |
+| **Reads & writes binary Parquet in place** | Yes | Read-only | Requires code |
+| **Excel-style AutoFilter checkboxes & Formula Bar** | Yes | Limited | No |
+| **Schema, Parquet row groups & `df.describe()` stats** | Yes | Partial | Requires code |
+| **Built-in SQL console (client-side)** | Yes | Rarely | Requires extra libs |
+| **All compression codecs (ZSTD, Brotli, GZIP, LZ4, Snappy)** | Yes | Often Snappy-only | Depends on env |
 
-## Usage
+## Feature Highlights
 
-1. Click any **`.parquet`**, **`.csv`**, or **`.tsv`** file in VS Code — it opens directly as an interactive table.
-2. If a file opens as plain text, right-click it → **Open With…** → **Sheet Viewer (Excel Format)** (or run **`Parquet & CSV Viewer: Open in Sheet Viewer (Excel Format)`** from the Command Palette).
-3. Click **`▾`** on any column header for Excel-style checkbox filters and sorting, or click a cell and type / press **`F2`** to edit.
-4. Press **`Ctrl+S`** (`Cmd+S` on macOS) to save your changes.
+### Edit & Save
+- **True in-place editing** for `.csv`, `.tsv`, and `.parquet`—type directly on any selected cell, double-click, press `F2` / `Enter`, or edit long values in the **Formula Bar** (`A1`, `fx`).
+- **Add & delete rows** with `+ Row` and `Delete Row`, plus highlighted unsaved cells and live dirty count.
+- **Native VS Code lifecycle**: `Ctrl+Z` / `Ctrl+Y` Undo & Redo, `Ctrl+S` Save, **Save As** (including Parquet → CSV/TSV), **Revert File**, and hot-exit backup.
+- **Binary Parquet round-trip saving** with strict type validation (`INT64`, `INT32`, `FLOAT64`, `BOOLEAN`, `TIMESTAMP`, `STRING`), while preserving tab delimiters on `.tsv` files.
+
+### Filter, Query & Sort
+- **Excel-style AutoFilter (`▾`)** in every column header: sort ascending/descending, search unique values, toggle **checkboxes with counts** (including `(Blanks)`), or apply condition filters.
+- **Inline Filter Row** supporting `>`, `>=`, `<`, `<=`, `=`, `!=`, `null`, `notnull`, and substring search—plus global search across all columns.
+- **Built-in SQL Console (`SQL`)**: run `SELECT [DISTINCT]`, arithmetic, `WHERE` (`LIKE`/`ILIKE`, `IN`, `BETWEEN`, `IS [NOT] NULL`), `GROUP BY`, `HAVING`, `COUNT`/`SUM`/`AVG`/`MIN`/`MAX`, `ORDER BY`, and `LIMIT`/`OFFSET` with one-click starter chips and CSV export.
+- **Excel-like resizing**: drag column dividers (double-click to auto-fit), drag row number bottom edges for custom row heights (`20px–240px` with wrapping on tall rows), and pin the first column with **Freeze Col 1**.
+
+### Inspect Schema & Statistics
+- **`Describe` View (`df.describe(include='all')`)**: one-click KPI cards and a full summary matrix (`count`, `nulls %`, `unique`, `mean`, `std`, `min`, `25%`, `50%`, `75%`, `p95`, `max`, `sum`, `top`, `freq`) with **Copy Markdown** and **Export CSV**.
+- **Schema & Row Group Drawer**: inspect column types, null fill bars, min/max bounds, Parquet version, codecs, and compression ratios.
+- **Per-Column `Stats` Profiles**: inline numeric distribution histograms, percentiles, and clickable **Top Values** bars that filter the grid instantly.
+
+### Handle Large Files Safely
+- **No pagination buttons or 50k cap**: continuous virtual scrolling through **lakhs / millions of rows** with scaled virtual scroll height.
+- **True lazy streaming**: Parquet reads footer metadata + 500-row slices via byte-range `AsyncBuffer`; CSV/TSV builds a sparse byte-offset index (~16 KB per 1M rows) and parses only visible chunks into a bounded 12-chunk LRU cache.
+- **Horizontal column virtualization** for wide datasets (24+ columns) keeps DOM rendering fast.
+- **All major Parquet codecs supported** in pure JS: **ZSTD**, **GZIP**, **BROTLI**, **LZ4**, **LZ4_RAW**, **SNAPPY**, and **UNCOMPRESSED**.
+- **Read-only safeguard**: if you configure a custom `maxParquetPreviewRows` cap below the file's total row count, editing is safely disabled so partial data can never overwrite the full file.
+
+## Quick Start
+
+1. **Install** **Parquet, CSV & Excel Viewer & Editor** from the VS Code Marketplace (zero extra dependencies).
+2. **Click any `.parquet`, `.csv`, or `.tsv` file** in Explorer—it opens immediately as an interactive, editable table. *(To switch back to plain text anytime, click **Raw** in the top bar or right-click → **Open With…**.)*
+3. **Explore & edit**: click `▾` to filter like Excel, switch to **SQL** or **Describe** in the top bar, or edit cells and press **`Ctrl+S`** to save.
+
+## Keyboard Shortcuts
+
+| Shortcut | Action |
+| --- | --- |
+| `Arrow Keys` | Navigate cells |
+| `Type` / `F2` / `Enter` / Double-click | Edit selected cell |
+| `Enter` (while editing) | Commit and move down |
+| `Tab` / `Shift+Tab` (while editing) | Commit and move right / left |
+| `Esc` | Cancel edit or close filter popover |
+| `Ctrl+Z` / `Ctrl+Y` | Undo / Redo edit |
+| `Ctrl+S` | Save changes to disk |
+| `Ctrl+C` | Copy selected cell or row (TSV) |
+| `Ctrl+Enter` (in SQL box) | Run SQL query |
 
 ## Extension Settings
 
 | Setting | Default | Description |
 | --- | --- | --- |
-| `parquetCsvViewer.defaultPageSize` | `100` | Default rows per page (`50`, `100`, `250`, or `500`). |
-| `parquetCsvViewer.maxParquetPreviewRows` | `50000` | Maximum Parquet rows loaded into memory for instant sorting, filtering, and editing. |
+| `parquetCsvViewer.maxParquetPreviewRows` | `0` | Maximum Parquet rows hydrated for editing (`0` = load all rows). |
 | `parquetCsvViewer.stickyFirstColumn` | `true` | Freeze the first data column while scrolling horizontally. |
 
-## Contributing & Issues
+## Feedback, Issues & Reviews
 
-Contributions, bug reports, and feature requests are welcome!
-
-- **Source code:** [github.com/SanishDalvi/CSV-Parquet-Viewer](https://github.com/SanishDalvi/CSV-Parquet-Viewer)
-- **Report a bug or request a feature:** [GitHub Issues](https://github.com/SanishDalvi/CSV-Parquet-Viewer/issues)
-- **Enjoying this extension?** Please consider leaving a rating or review on the [VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=SanishDalvi.parquet-csv-viewer) — it helps other developers discover the project!
+- **Found a bug or want a feature?** Open an issue on [GitHub Issues](https://github.com/SanishDalvi/CSV-Parquet-Viewer/issues).
+- **Source code & contributions:** [github.com/SanishDalvi/CSV-Parquet-Viewer](https://github.com/SanishDalvi/CSV-Parquet-Viewer)
+- **Loving the extension?** A quick **5-star rating & review** on the [VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=SanishDalvi.parquet-csv-viewer&ssr=false#review-details) helps other data engineers and developers discover it—thank you!
 
 ## License
 
-[MIT](LICENSE)
+[MIT](https://github.com/SanishDalvi/CSV-Parquet-Viewer/blob/HEAD/LICENSE)

@@ -1,16 +1,21 @@
 {
   "name": "parquet-csv-viewer",
-  "displayName": "Parquet & CSV Viewer",
-  "description": "Open Parquet, CSV, and TSV files directly as editable Excel-like tables in VS Code—no Python or Jupyter required.",
-  "version": "0.2.1",
+  "displayName": "Parquet, CSV & Excel Viewer & Editor",
+  "description": "Zero-dependency binary Parquet, CSV & TSV editor in VS Code. Edit cells in place, run SQL, filter like Excel, and inspect schemas—no Python or Jupyter needed.",
+  "version": "0.5.0",
   "publisher": "SanishDalvi",
   "license": "MIT",
   "icon": "media/icon.png",
+  "galleryBanner": {
+    "color": "#1e1e1e",
+    "theme": "dark"
+  },
   "engines": {
     "vscode": "^1.85.0"
   },
   "categories": [
     "Data Science",
+    "Formatters",
     "Visualization",
     "Other"
   ],
@@ -18,18 +23,13 @@
     "parquet",
     "csv",
     "tsv",
-    "viewer",
-    "table",
-    "data science",
-    "data engineering",
-    "arrow",
-    "pandas",
-    "duckdb",
-    "preview",
-    "spreadsheet",
-    "dataset",
     "excel",
-    "editor"
+    "sheet",
+    "data viewer",
+    "table editor",
+    "apache arrow",
+    "pandas",
+    "dataset"
   ],
   "activationEvents": [],
   "main": "./dist/extension.js",
@@ -93,15 +93,20 @@
       "properties": {
         "parquetCsvViewer.defaultPageSize": {
           "type": "number",
-          "enum": [50, 100, 250, 500],
+          "enum": [
+            50,
+            100,
+            250,
+            500
+          ],
           "default": 100,
           "description": "Default number of rows shown per page in the spreadsheet view."
         },
         "parquetCsvViewer.maxParquetPreviewRows": {
           "type": "number",
-          "minimum": 100,
-          "default": 50000,
-          "description": "Maximum number of rows loaded from a Parquet file into the viewer for instant sorting and filtering."
+          "minimum": 0,
+          "default": 0,
+          "description": "Maximum number of rows loaded from a Parquet file. Set to 0 to load ALL rows (default)."
         },
         "parquetCsvViewer.stickyFirstColumn": {
           "type": "boolean",
@@ -124,6 +129,7 @@
   },
   "dependencies": {
     "hyparquet": "^1.35.3",
+    "hyparquet-compressors": "^1.1.5",
     "hyparquet-writer": "^0.18.12",
     "papaparse": "^5.7.2"
   },

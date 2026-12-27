@@ -1,11 +1,15 @@
 import type {
   CellValue,
   ColumnFilters,
+  ColumnProfile,
   ColumnSchema,
   ColumnValueFilters,
   ColumnValueOption,
   ColumnValuesResponse,
+  DescribeColumnSummary,
+  DescribeTableResponse,
   DisplayRow,
+  HistogramBin,
   LogicalColumnType,
   PageRequest,
   PageResponse,
@@ -419,6 +423,251 @@ export function computeColumnStats(
     distinctCount: distinct.size,
     min: minVal !== null ? formatCellValue(minVal, type) : undefined,
     max: maxVal !== null ? formatCellValue(maxVal, type) : undefined,
+  };
+}
+
+function formatCompactNum(n: number): string {
+  if (!Number.isFinite(n)) return String(n);
+  if (Math.abs(n) >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
+  if (Math.abs(n) >= 10_000) return `${(n / 1_000).toFixed(1)}k`;
+  return Number.isInteger(n) ? String(n) : Number(n.toFixed(2)).toString();
+}
+
+function percentile(sorted: number[], p: number): number {
+  if (sorted.length === 0) return 0;
+  const idx = (sorted.length - 1) * p;
+  const lo = Math.floor(idx);
+  const hi = Math.ceil(idx);
+  if (lo === hi) return sorted[lo];
+  return sorted[lo] + (sorted[hi] - sorted[lo]) * (idx - lo);
+}
+
+export function computeColumnProfile(
+  rows: TableRow[],
+  columns: ColumnSchema[],
+  colName: string,
+): ColumnProfile {
+  const col = columns.find((c) => c.name === colName);
+  if (!col) {
+    throw new Error(`Unknown column "${colName}".`);
+  }
+
+  const totalRows = rows.length;
+  let nullCount = 0;
+  const valueCounts = new Map<string, { label: string; count: number; isNull: boolean }>();
+  const nums: number[] = [];
+  let minVal: CellValue = null;
+  let maxVal: CellValue = null;
+
+  for (let i = 0; i < totalRows; i++) {
+    const val = rows[i][colName];
+    if (isNullish(val)) {
+      nullCount++;
+      const entry = valueCounts.get(NULL_FILTER_TOKEN);
+      if (entry) entry.count++;
+      else valueCounts.set(NULL_FILTER_TOKEN, { label: '(Blanks)', count: 1, isNull: true });
+      continue;
+    }
+
+    const label = formatCellValue(val, col.type);
+    const entry = valueCounts.get(label);
+    if (entry) entry.count++;
+    else valueCounts.set(label, { label, count: 1, isNull: false });
+
+    if (minVal === null || compareValues(val, minVal, col.type) < 0) minVal = val;
+    if (maxVal === null || compareValues(val, maxVal, col.type) > 0) maxVal = val;
+
+    if (isNumericType(col.type)) {
+      const n = typeof val === 'bigint' ? Number(val) : Number(val);
+      if (Number.isFinite(n)) nums.push(n);
+    }
+  }
+
+  const nonNullCount = totalRows - nullCount;
+  const nullPct = totalRows > 0 ? Math.round((nullCount / totalRows) * 1000) / 10 : 0;
+  const distinctCount = Array.from(valueCounts.values()).filter((v) => !v.isNull).length;
+
+  const topValues = Array.from(valueCounts.values())
+    .sort((a, b) => b.count - a.count)
+    .slice(0, 8)
+    .map((v) => ({
+      ...v,
+      pct: totalRows > 0 ? Math.round((v.count / totalRows) * 1000) / 10 : 0,
+    }));
+
+  let numeric: ColumnProfile['numeric'];
+  let histogram: HistogramBin[] | undefined;
+
+  if (nums.length > 0) {
+    nums.sort((a, b) => a - b);
+    const sum = nums.reduce((acc, v) => acc + v, 0);
+    const mean = sum / nums.length;
+    const variance = nums.reduce((acc, v) => acc + (v - mean) ** 2, 0) / nums.length;
+    numeric = {
+      sum: Number(sum.toFixed(4)),
+      mean: Number(mean.toFixed(4)),
+      median: Number(percentile(nums, 0.5).toFixed(4)),
+      p95: Number(percentile(nums, 0.95).toFixed(4)),
+      stdDev: Number(Math.sqrt(variance).toFixed(4)),
+    };
+
+    const minNum = nums[0];
+    const maxNum = nums[nums.length - 1];
+    if (maxNum > minNum) {
+      const binCount = Math.min(10, Math.max(4, Math.ceil(Math.sqrt(nums.length))));
+      const step = (maxNum - minNum) / binCount;
+      const counts = new Array<number>(binCount).fill(0);
+      for (const n of nums) {
+        const b = Math.min(binCount - 1, Math.floor((n - minNum) / step));
+        counts[b]++;
+      }
+      histogram = counts.map((count, i) => ({
+        label: `${formatCompactNum(minNum + i * step)}–${formatCompactNum(minNum + (i + 1) * step)}`,
+        count,
+        pct: Math.round((count / nums.length) * 1000) / 10,
+      }));
+    } else {
+      histogram = [{ label: formatCompactNum(minNum), count: nums.length, pct: 100 }];
+    }
+  }
+
+  return {
+    column: col.name,
+    type: col.type,
+    totalRows,
+    nonNullCount,
+    nullCount,
+    nullPct,
+    distinctCount,
+    min: minVal !== null ? formatCellValue(minVal, col.type) : undefined,
+    max: maxVal !== null ? formatCellValue(maxVal, col.type) : undefined,
+    numeric,
+    histogram,
+    topValues,
+  };
+}
+
+function fmtStat(n: number): string {
+  if (!Number.isFinite(n)) return '—';
+  if (Math.abs(n) >= 1_000_000_000) return n.toExponential(3);
+  if (Number.isInteger(n)) return new Intl.NumberFormat('en-US').format(n);
+  return new Intl.NumberFormat('en-US', { maximumFractionDigits: 4 }).format(n);
+}
+
+/**
+ * Generates a full pandas-style `df.describe(include='all')` summary table
+ * across every column in the dataset.
+ */
+export function computeDescribeTable(
+  rows: TableRow[],
+  columns: ColumnSchema[],
+): DescribeTableResponse {
+  const startedAt = performance.now();
+  const totalRows = rows.length;
+  let numericColumns = 0;
+  let categoricalColumns = 0;
+  let totalNulls = 0;
+
+  const summaries: DescribeColumnSummary[] = columns.map((col) => {
+    const isNum = isNumericType(col.type);
+    if (isNum) numericColumns++;
+    else categoricalColumns++;
+
+    let nulls = 0;
+    const freqMap = new Map<string, number>();
+    const nums: number[] = [];
+    let minVal: CellValue = null;
+    let maxVal: CellValue = null;
+
+    for (let i = 0; i < totalRows; i++) {
+      const val = rows[i][col.name];
+      if (isNullish(val)) {
+        nulls++;
+        continue;
+      }
+      const str = formatCellValue(val, col.type);
+      freqMap.set(str, (freqMap.get(str) ?? 0) + 1);
+
+      if (minVal === null || compareValues(val, minVal, col.type) < 0) minVal = val;
+      if (maxVal === null || compareValues(val, maxVal, col.type) > 0) maxVal = val;
+
+      if (isNum) {
+        const n = typeof val === 'bigint' ? Number(val) : Number(val);
+        if (Number.isFinite(n)) nums.push(n);
+      }
+    }
+
+    totalNulls += nulls;
+    const count = totalRows - nulls;
+    const nullPct = totalRows > 0 ? Math.round((nulls / totalRows) * 1000) / 10 : 0;
+
+    let top: string | undefined;
+    let freq: number | undefined;
+    for (const [label, cnt] of freqMap.entries()) {
+      if (freq === undefined || cnt > freq) {
+        top = label;
+        freq = cnt;
+      }
+    }
+
+    const base: DescribeColumnSummary = {
+      name: col.name,
+      type: col.type,
+      isNumeric: isNum,
+      count,
+      nulls,
+      nullPct,
+      unique: freqMap.size,
+      min: minVal !== null ? formatCellValue(minVal, col.type) : undefined,
+      max: maxVal !== null ? formatCellValue(maxVal, col.type) : undefined,
+      top,
+      freq,
+    };
+
+    if (isNum && nums.length > 0) {
+      nums.sort((a, b) => a - b);
+      const sum = nums.reduce((acc, v) => acc + v, 0);
+      const mean = sum / nums.length;
+      const variance = nums.reduce((acc, v) => acc + (v - mean) ** 2, 0) / nums.length;
+      base.mean = fmtStat(mean);
+      base.std = fmtStat(Math.sqrt(variance));
+      base.min = fmtStat(nums[0]);
+      base.p25 = fmtStat(percentile(nums, 0.25));
+      base.p50 = fmtStat(percentile(nums, 0.5));
+      base.p75 = fmtStat(percentile(nums, 0.75));
+      base.p95 = fmtStat(percentile(nums, 0.95));
+      base.max = fmtStat(nums[nums.length - 1]);
+      base.sum = fmtStat(sum);
+    }
+
+    return base;
+  });
+
+  const elapsedMs = Math.round((performance.now() - startedAt) * 100) / 100;
+  return {
+    totalRows,
+    totalColumns: columns.length,
+    numericColumns,
+    categoricalColumns,
+    totalNulls,
+    metrics: [
+      'count',
+      'nulls',
+      'unique',
+      'mean',
+      'std',
+      'min',
+      '25%',
+      '50%',
+      '75%',
+      'p95',
+      'max',
+      'sum',
+      'top',
+      'freq',
+    ],
+    columns: summaries,
+    elapsedMs,
   };
 }
 

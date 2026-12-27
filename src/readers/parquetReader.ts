@@ -1,21 +1,103 @@
 import * as fs from 'fs';
 import * as path from 'path';
-import { parquetMetadata, parquetReadObjects } from 'hyparquet';
+import {
+  parquetMetadata,
+  parquetMetadataAsync,
+  parquetReadObjects,
+  type AsyncBuffer,
+  type Compressors,
+  type FileMetaData,
+} from 'hyparquet';
+import {
+  decompressBrotli,
+  decompressGzip,
+  decompressLz4,
+  decompressLz4Raw,
+  decompressZstd,
+} from 'hyparquet-compressors';
 import { parquetWriteBuffer, type BasicType, type ColumnSource } from 'hyparquet-writer';
-import { computeColumnStats, formatCellValue } from '../utils/tableEngine';
+import { executeSql } from '../utils/sqlEngine';
+import {
+  collectColumnValues,
+  computeColumnProfile,
+  computeColumnStats,
+  computeDescribeTable,
+  formatCellValue,
+  serializeCellForTransport,
+} from '../utils/tableEngine';
 import { BaseTableReader } from './baseReader';
 import { exportRowsToCsv } from './csvReader';
 import type {
   CellValue,
+  ColumnProfile,
   ColumnSchema,
+  ColumnValuesResponse,
+  DescribeTableResponse,
   FileFormat,
   LogicalColumnType,
+  PageRequest,
+  PageResponse,
   ParquetFileMeta,
   RowGroupColumnInfo,
   RowGroupInfo,
+  SerializedCell,
   TableDocument,
   TableRow,
 } from './types';
+
+/**
+ * Pure-JS decompressors for all common Parquet compression codecs.
+ * SNAPPY falls back to hyparquet's built-in pure-JS snappyUncompress
+ * (avoiding hysnappy WASM bundling issues in VS Code extensions).
+ */
+export const parquetCompressors: Compressors = {
+  GZIP: (input, outputLength) => decompressGzip(input, outputLength),
+  BROTLI: (input, outputLength) => decompressBrotli(input, outputLength),
+  ZSTD: (input) => decompressZstd(input),
+  LZ4: (input, outputLength) => decompressLz4(input, outputLength),
+  LZ4_RAW: (input, outputLength) => decompressLz4Raw(input, outputLength),
+};
+
+const MAX_CACHED_CHUNKS = 12;
+
+/**
+ * Byte-range AsyncBuffer backed by Node read streams so multi-GB Parquet
+ * files only read their footer and requested row-group byte slices.
+ */
+export async function createFileAsyncBuffer(filePath: string): Promise<AsyncBuffer> {
+  const { size } = await fs.promises.stat(filePath);
+  return {
+    byteLength: size,
+    slice(start: number, end?: number): Promise<ArrayBuffer> {
+      const safeStart = Math.max(0, start);
+      const safeEnd = end === undefined ? size : Math.min(size, end);
+      if (safeStart >= safeEnd) {
+        return Promise.resolve(new ArrayBuffer(0));
+      }
+      return new Promise((resolve, reject) => {
+        const chunks: Buffer[] = [];
+        const stream = fs.createReadStream(filePath, {
+          start: safeStart,
+          end: safeEnd - 1, // Node createReadStream end is inclusive
+        });
+        stream.on('data', (chunk) => {
+          chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+        });
+        stream.on('error', reject);
+        stream.on('end', () => {
+          const buf = Buffer.concat(chunks);
+          if (buf.byteOffset === 0 && buf.byteLength === buf.buffer.byteLength) {
+            resolve(buf.buffer as ArrayBuffer);
+          } else {
+            resolve(
+              buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength) as ArrayBuffer,
+            );
+          }
+        });
+      });
+    },
+  };
+}
 
 function mapParquetType(
   physicalType?: string,
@@ -161,49 +243,17 @@ export function exportDocumentToParquet(doc: TableDocument): Uint8Array {
   return new Uint8Array(buffer);
 }
 
-export async function parseParquetToDocument(
-  buffer: ArrayBuffer,
-  meta: { id: string; name: string; path: string; maxPreviewRows?: number },
-): Promise<TableDocument> {
-  if (buffer.byteLength < 12) {
-    throw new Error('File is too small to be a valid Parquet file.');
-  }
-
-  const metadata = parquetMetadata(buffer);
+function extractParquetMetadataSummary(metadata: FileMetaData): {
+  schemaElements: FileMetaData['schema'];
+  columns: ColumnSchema[];
+  parquetMeta: ParquetFileMeta;
+  totalRows: number;
+} {
   const schemaElements = metadata.schema.filter(
     (s) => s.name !== 'root' && (s.type !== undefined || s.num_children === undefined),
   );
-
   const totalRows = toSafeNumber(metadata.num_rows);
-  const maxRows = meta.maxPreviewRows ?? 50000;
-  const readLimit = maxRows > 0 ? Math.min(totalRows, maxRows) : totalRows;
 
-  const rawObjects =
-    readLimit > 0
-      ? await parquetReadObjects({
-          file: buffer,
-          rowStart: 0,
-          rowEnd: readLimit,
-        })
-      : [];
-
-  const decoder = new TextDecoder();
-  const rows: TableRow[] = rawObjects.map((obj) => {
-    const out: TableRow = {};
-    for (const el of schemaElements) {
-      const value = obj[el.name];
-      if (value === undefined) {
-        out[el.name] = null;
-      } else if (value instanceof Uint8Array) {
-        out[el.name] = decoder.decode(value);
-      } else {
-        out[el.name] = value as CellValue;
-      }
-    }
-    return out;
-  });
-
-  // Extract row group & compression metadata
   const codecsSet = new Set<string>();
   const rowGroups: RowGroupInfo[] = metadata.row_groups.map((rg, index) => {
     const rgCodecs = new Set<string>();
@@ -244,13 +294,27 @@ export async function parseParquetToDocument(
     };
   });
 
+  // Compute instant zero-scan column stats directly from Parquet row-group footer statistics!
   const columns: ColumnSchema[] = schemaElements.map((el) => {
     const type = mapParquetType(
       el.type,
       el.converted_type,
       el.logical_type as { type?: string } | undefined,
     );
-    const stats = computeColumnStats(rows, el.name, type);
+    let nullCount = 0;
+    let hasNullStat = false;
+    let min: string | undefined;
+    let max: string | undefined;
+    for (const rg of rowGroups) {
+      const c = rg.columns.find((col) => col.name === el.name);
+      if (!c) continue;
+      if (c.nullCount !== null) {
+        hasNullStat = true;
+        nullCount += c.nullCount;
+      }
+      if (c.min !== undefined && (min === undefined || c.min < min)) min = c.min;
+      if (c.max !== undefined && (max === undefined || c.max > max)) max = c.max;
+    }
     return {
       name: el.name,
       type,
@@ -258,10 +322,10 @@ export async function parseParquetToDocument(
       convertedType:
         el.converted_type ?? (el.logical_type as { type?: string } | undefined)?.type,
       nullable: el.repetition_type !== 'REQUIRED',
-      nullCount: stats.nullCount,
-      distinctCount: stats.distinctCount,
-      min: stats.min,
-      max: stats.max,
+      nullCount: hasNullStat ? nullCount : 0,
+      distinctCount: 0,
+      min,
+      max,
     };
   });
 
@@ -273,12 +337,62 @@ export async function parseParquetToDocument(
     rowGroups,
   };
 
+  return { schemaElements, columns, parquetMeta, totalRows };
+}
+
+function normalizeDecodedRows(
+  rawObjects: Record<string, unknown>[],
+  schemaElements: FileMetaData['schema'],
+): TableRow[] {
+  const decoder = new TextDecoder();
+  return rawObjects.map((obj) => {
+    const out: TableRow = {};
+    for (const el of schemaElements) {
+      const value = obj[el.name];
+      if (value === undefined) out[el.name] = null;
+      else if (value instanceof Uint8Array) out[el.name] = decoder.decode(value);
+      else out[el.name] = value as CellValue;
+    }
+    return out;
+  });
+}
+
+async function buildParquetDocument(
+  file: ArrayBuffer | AsyncBuffer,
+  metadata: FileMetaData,
+  meta: { id: string; name: string; path: string; maxPreviewRows?: number },
+): Promise<TableDocument> {
+  const { schemaElements, columns, parquetMeta, totalRows } =
+    extractParquetMetadataSummary(metadata);
+  const maxRows = meta.maxPreviewRows ?? 0;
+  const readLimit = maxRows > 0 ? Math.min(totalRows, maxRows) : totalRows;
+
+  const rawObjects =
+    readLimit > 0
+      ? await parquetReadObjects({
+          file,
+          metadata,
+          rowStart: 0,
+          rowEnd: readLimit,
+          compressors: parquetCompressors,
+        })
+      : [];
+
+  const rows = normalizeDecodedRows(rawObjects, schemaElements);
+  for (const col of columns) {
+    const stats = computeColumnStats(rows, col.name, col.type);
+    col.nullCount = stats.nullCount;
+    col.distinctCount = stats.distinctCount;
+    col.min = stats.min;
+    col.max = stats.max;
+  }
+
   return {
     id: meta.id,
     name: meta.name,
     path: meta.path,
     format: 'parquet',
-    fileSize: buffer.byteLength,
+    fileSize: file.byteLength,
     totalRows,
     columns,
     rows,
@@ -287,10 +401,37 @@ export async function parseParquetToDocument(
   };
 }
 
+export async function parseParquetToDocument(
+  buffer: ArrayBuffer,
+  meta: { id: string; name: string; path: string; maxPreviewRows?: number },
+): Promise<TableDocument> {
+  if (buffer.byteLength < 12) {
+    throw new Error('File is too small to be a valid Parquet file.');
+  }
+  const metadata = parquetMetadata(buffer);
+  return buildParquetDocument(buffer, metadata, meta);
+}
+
+/**
+ * True lazy/streaming Parquet reader:
+ * - On open: reads ONLY the footer metadata (instant even on multi-GB files!).
+ * - On scroll: decodes ONLY the requested row slice via AsyncBuffer byte-range reads
+ *   with a bounded LRU cache so memory stays tiny for 1M–10M+ rows.
+ * - On edit/filter/sort/SQL/Describe: hydrates full rows lazily on demand.
+ */
 export class ParquetTableReader extends BaseTableReader {
+  private asyncBuf?: AsyncBuffer;
+  private metadata?: FileMetaData;
+  private schemaElements: FileMetaData['schema'] = [];
+  private metaColumns: ColumnSchema[] = [];
+  private parquetMeta?: ParquetFileMeta;
+  private metaTotalRows = 0;
+  private chunkCache = new Map<string, TableRow[]>();
+  private hydrated = false;
+
   constructor(
     private readonly filePath: string,
-    private readonly maxPreviewRows = 50000,
+    private readonly maxPreviewRows = 0,
   ) {
     super();
   }
@@ -299,19 +440,156 @@ export class ParquetTableReader extends BaseTableReader {
     return true;
   }
 
-  protected async loadDocument(): Promise<TableDocument> {
-    const nodeBuf = await fs.promises.readFile(this.filePath);
-    const arrayBuffer = nodeBuf.buffer.slice(
-      nodeBuf.byteOffset,
-      nodeBuf.byteOffset + nodeBuf.byteLength,
-    ) as ArrayBuffer;
+  private async ensureMetadata(): Promise<void> {
+    if (this.metadata && this.asyncBuf) return;
+    const asyncBuf = await createFileAsyncBuffer(this.filePath);
+    if (asyncBuf.byteLength < 12) {
+      throw new Error('File is too small to be a valid Parquet file.');
+    }
+    const metadata = await parquetMetadataAsync(asyncBuf);
+    const summary = extractParquetMetadataSummary(metadata);
+    this.asyncBuf = asyncBuf;
+    this.metadata = metadata;
+    this.schemaElements = summary.schemaElements;
+    this.metaColumns = summary.columns;
+    this.parquetMeta = summary.parquetMeta;
+    this.metaTotalRows = summary.totalRows;
+  }
 
-    return parseParquetToDocument(arrayBuffer, {
+  protected async loadDocument(): Promise<TableDocument> {
+    await this.ensureMetadata();
+    const doc = await buildParquetDocument(this.asyncBuf!, this.metadata!, {
       id: this.filePath,
       name: path.basename(this.filePath),
       path: this.filePath,
       maxPreviewRows: this.maxPreviewRows,
     });
+    this.hydrated = true;
+    this.chunkCache.clear();
+    return doc;
+  }
+
+  override async ensureReady(): Promise<void> {
+    await this.ensureMetadata();
+  }
+
+  override isEditable(): boolean {
+    if (!this.hydrated) {
+      return this.maxPreviewRows === 0 || this.metaTotalRows <= this.maxPreviewRows;
+    }
+    return super.isEditable();
+  }
+
+  private async readRowSlice(rowStart: number, rowEnd: number): Promise<TableRow[]> {
+    await this.ensureMetadata();
+    const safeStart = Math.max(0, rowStart);
+    const safeEnd = Math.min(this.metaTotalRows, rowEnd);
+    if (safeStart >= safeEnd) return [];
+
+    const key = `${safeStart}:${safeEnd}`;
+    const cached = this.chunkCache.get(key);
+    if (cached) {
+      // Refresh LRU position
+      this.chunkCache.delete(key);
+      this.chunkCache.set(key, cached);
+      return cached;
+    }
+
+    const rawObjects = await parquetReadObjects({
+      file: this.asyncBuf!,
+      metadata: this.metadata!,
+      rowStart: safeStart,
+      rowEnd: safeEnd,
+      compressors: parquetCompressors,
+    });
+    const rows = normalizeDecodedRows(rawObjects, this.schemaElements);
+
+    this.chunkCache.set(key, rows);
+    if (this.chunkCache.size > MAX_CACHED_CHUNKS) {
+      const oldestKey = this.chunkCache.keys().next().value;
+      if (oldestKey !== undefined) this.chunkCache.delete(oldestKey);
+    }
+    return rows;
+  }
+
+  override async readPage(req: PageRequest): Promise<PageResponse> {
+    await this.ensureMetadata();
+    const needsFullData =
+      this.hydrated ||
+      Boolean(req.search?.trim()) ||
+      Boolean(req.sort) ||
+      Object.values(req.columnFilters ?? {}).some((v) => v.trim().length > 0) ||
+      Object.keys(req.columnValueFilters ?? {}).length > 0;
+
+    if (needsFullData) {
+      return super.readPage(req);
+    }
+
+    // Pure lazy byte-range slice — zero full-file read!
+    const safeLimit = Math.max(1, Math.min(1000, Math.floor(req.limit) || 500));
+    const maxOffset = Math.max(
+      0,
+      Math.floor((Math.max(1, this.metaTotalRows) - 1) / safeLimit) * safeLimit,
+    );
+    const safeOffset = Math.max(0, Math.min(Math.floor(req.offset) || 0, maxOffset));
+    const slice = await this.readRowSlice(safeOffset, safeOffset + safeLimit);
+
+    return {
+      name: path.basename(this.filePath),
+      format: 'parquet',
+      fileSize: this.asyncBuf!.byteLength,
+      totalRows: this.metaTotalRows,
+      loadedRows: slice.length,
+      truncated: false,
+      editable: this.isEditable(),
+      dirty: false,
+      dirtyCount: 0,
+      totalFiltered: this.metaTotalRows,
+      offset: safeOffset,
+      limit: safeLimit,
+      columns: this.metaColumns,
+      rows: slice.map((row, i) => ({
+        sourceIndex: safeOffset + i,
+        cells: this.metaColumns.map((col) => serializeCellForTransport(row[col.name])),
+      })),
+      parquetMeta: this.parquetMeta,
+    };
+  }
+
+  override async getColumnValues(
+    column: string,
+    search = '',
+    limit = 250,
+  ): Promise<ColumnValuesResponse> {
+    if (!this.hydrated) {
+      const sampleRows = await this.readRowSlice(0, Math.min(this.metaTotalRows, 50000));
+      return collectColumnValues(sampleRows, this.metaColumns, column, search, limit);
+    }
+    return super.getColumnValues(column, search, limit);
+  }
+
+  override async getColumnProfile(column: string): Promise<ColumnProfile> {
+    if (!this.hydrated) {
+      const sampleRows = await this.readRowSlice(0, Math.min(this.metaTotalRows, 100000));
+      return computeColumnProfile(sampleRows, this.metaColumns, column);
+    }
+    return super.getColumnProfile(column);
+  }
+
+  override async getDescribeTable(): Promise<DescribeTableResponse> {
+    await this.getDocument();
+    return computeDescribeTable(this.document!.rows, this.document!.columns);
+  }
+
+  override async runSql(sql: string): Promise<{
+    columns: ColumnSchema[];
+    rows: Array<{ sourceIndex: number; cells: SerializedCell[] }>;
+    rowCount: number;
+    elapsedMs: number;
+    sql: string;
+  }> {
+    await this.getDocument();
+    return executeSql(sql, this.document!.rows, this.document!.columns);
   }
 
   protected serializeDocument(doc: TableDocument, formatOverride?: FileFormat): Uint8Array {
@@ -324,5 +602,17 @@ export class ParquetTableReader extends BaseTableReader {
       return Buffer.from(text, 'utf8');
     }
     return exportDocumentToParquet(doc);
+  }
+
+  override dispose(): void {
+    super.dispose();
+    this.asyncBuf = undefined;
+    this.metadata = undefined;
+    this.schemaElements = [];
+    this.metaColumns = [];
+    this.parquetMeta = undefined;
+    this.metaTotalRows = 0;
+    this.chunkCache.clear();
+    this.hydrated = false;
   }
 }

@@ -41,6 +41,26 @@ type WebviewMessage =
       search?: string;
     }
   | {
+      type: 'getColumnProfile';
+      requestId: number;
+      column: string;
+    }
+  | {
+      type: 'getDescribeTable';
+      requestId: number;
+    }
+  | {
+      type: 'runSql';
+      requestId: number;
+      sql: string;
+    }
+  | {
+      type: 'exportSqlCsv';
+      columns: string[];
+      rows: Array<Array<string | number | boolean | null>>;
+      suggestedSuffix?: string;
+    }
+  | {
       type: 'editCell';
       sourceIndex: number;
       column: string;
@@ -116,7 +136,8 @@ export class TableEditorProvider implements vscode.CustomEditorProvider<TableDoc
     }
 
     const config = vscode.workspace.getConfiguration('parquetCsvViewer');
-    const maxPreviewRows = config.get<number>('maxParquetPreviewRows', 50000);
+    // Default 0 = load ALL rows (no artificial 50k cap)
+    const maxPreviewRows = config.get<number>('maxParquetPreviewRows', 0);
     const ext = path.extname(uri.fsPath).toLowerCase();
 
     const reader: TableReader =
@@ -260,7 +281,6 @@ export class TableEditorProvider implements vscode.CustomEditorProvider<TableDoc
           await webview.postMessage({
             type: 'init',
             fileName: path.basename(document.uri.fsPath),
-            pageSize: config.get<number>('defaultPageSize', 100),
             stickyFirstColumn: config.get<boolean>('stickyFirstColumn', true),
           });
           break;
@@ -271,7 +291,7 @@ export class TableEditorProvider implements vscode.CustomEditorProvider<TableDoc
         }
         case 'getColumnValues': {
           try {
-            const payload = await document.reader.getColumnValues(raw.column, raw.search ?? '', 200);
+            const payload = await document.reader.getColumnValues(raw.column, raw.search ?? '', 250);
             await webview.postMessage({
               type: 'columnValues',
               requestId: raw.requestId,
@@ -280,6 +300,82 @@ export class TableEditorProvider implements vscode.CustomEditorProvider<TableDoc
           } catch (err) {
             const message = err instanceof Error ? err.message : String(err);
             await webview.postMessage({ type: 'editError', message });
+          }
+          break;
+        }
+        case 'getColumnProfile': {
+          try {
+            const profile = await document.reader.getColumnProfile(raw.column);
+            await webview.postMessage({
+              type: 'columnProfile',
+              requestId: raw.requestId,
+              data: profile,
+            });
+          } catch (err) {
+            const message = err instanceof Error ? err.message : String(err);
+            await webview.postMessage({ type: 'editError', message });
+          }
+          break;
+        }
+        case 'getDescribeTable': {
+          try {
+            const summary = await document.reader.getDescribeTable();
+            await webview.postMessage({
+              type: 'describeTable',
+              requestId: raw.requestId,
+              data: summary,
+            });
+          } catch (err) {
+            const message = err instanceof Error ? err.message : String(err);
+            await webview.postMessage({ type: 'editError', message });
+          }
+          break;
+        }
+        case 'runSql': {
+          try {
+            const result = await document.reader.runSql(raw.sql);
+            await webview.postMessage({
+              type: 'sqlResult',
+              requestId: raw.requestId,
+              data: result,
+            });
+          } catch (err) {
+            const message = err instanceof Error ? err.message : String(err);
+            await webview.postMessage({
+              type: 'sqlError',
+              requestId: raw.requestId,
+              message,
+            });
+          }
+          break;
+        }
+        case 'exportSqlCsv': {
+          try {
+            const baseName = path.basename(document.uri.fsPath, path.extname(document.uri.fsPath));
+            const suffix = raw.suggestedSuffix ?? 'query';
+            const defaultUri = vscode.Uri.file(
+              path.join(path.dirname(document.uri.fsPath), `${baseName}-${suffix}.csv`),
+            );
+            const target = await vscode.window.showSaveDialog({
+              defaultUri,
+              filters: { 'CSV files': ['csv'] },
+              saveLabel: 'Export CSV',
+            });
+            if (!target) return;
+            const esc = (v: string | number | boolean | null): string => {
+              if (v === null || v === undefined) return '';
+              const s = String(v);
+              return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+            };
+            const csv = [
+              raw.columns.map(esc).join(','),
+              ...raw.rows.map((r) => r.map(esc).join(',')),
+            ].join('\n');
+            await vscode.workspace.fs.writeFile(target, Buffer.from(csv, 'utf8'));
+            vscode.window.showInformationMessage(`Exported CSV to ${path.basename(target.fsPath)}.`);
+          } catch (err) {
+            const message = err instanceof Error ? err.message : String(err);
+            vscode.window.showErrorMessage(`Failed to export CSV: ${message}`);
           }
           break;
         }
@@ -464,64 +560,150 @@ export class TableEditorProvider implements vscode.CustomEditorProvider<TableDoc
     <title>${safeTitle}</title>
   </head>
   <body>
-    <header id="toolbar">
-      <div class="toolbar-group">
-        <input id="search" type="search" placeholder="Search all columns..." aria-label="Search all columns" />
-        <button id="toggleFilters" type="button" title="Toggle per-column filter row">Filters</button>
-        <button id="clearFilters" type="button" title="Clear search and column filters" hidden>Clear</button>
-        <button id="toggleSticky" type="button" title="Freeze first column while scrolling">Freeze Col 1</button>
-        <select id="rowHeightSelect" aria-label="Row height" title="Default row height">
-          <option value="22">Compact (22px)</option>
-          <option value="26" selected>Default (26px)</option>
-          <option value="34">Medium (34px)</option>
-          <option value="48">Tall (48px)</option>
-        </select>
+    <header id="appHeader">
+      <!-- Primary Ribbon -->
+      <div class="header-top">
+        <div class="file-identity">
+          <span id="formatBadge" class="format-badge">DATA</span>
+          <span id="fileNameLabel" class="file-name">${safeTitle}</span>
+          <span id="dimsPill" class="dims-pill">Loading…</span>
+        </div>
+
+        <nav class="mode-switch" role="tablist" aria-label="Workspace view">
+          <button id="modeGridBtn" type="button" class="mode-tab active" role="tab" aria-selected="true">
+            <svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><path fill="currentColor" d="M2 3a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V3zm1 3h3V3H3v3zm4 0h6V3H7v3zM3 7v3h3V7H3zm4 0v3h6V7H7zm-4 4v2h3v-2H3zm4 0v2h6v-2H7z"/></svg>
+            <span>Sheet</span>
+          </button>
+          <button id="modeSqlBtn" type="button" class="mode-tab" role="tab" aria-selected="false">
+            <svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><path fill="currentColor" d="M8 2C4.7 2 2 3.1 2 4.5v7C2 12.9 4.7 14 8 14s6-1.1 6-2.5v-7C14 3.1 11.3 2 8 2zm0 1.2c2.7 0 4.8.8 4.8 1.3S10.7 5.8 8 5.8 3.2 5 3.2 4.5 5.3 3.2 8 3.2zm4.8 8.3c0 .5-2.1 1.3-4.8 1.3s-4.8-.8-4.8-1.3v-2c1.2.6 3 .9 4.8.9s3.6-.3 4.8-.9v2zm0-3.5c0 .5-2.1 1.3-4.8 1.3S3.2 8.5 3.2 8V6c1.2.6 3 .9 4.8.9s3.6-.3 4.8-.9v2z"/></svg>
+            <span>SQL</span>
+          </button>
+          <button id="modeDescribeBtn" type="button" class="mode-tab" role="tab" aria-selected="false">
+            <svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><path fill="currentColor" d="M2 13h12v1H2v-1zm1-4h2v3H3V9zm4-4h2v7H7V5zm4-2h2v9h-2V3z"/></svg>
+            <span>Describe</span>
+          </button>
+        </nav>
+
+        <div class="header-actions">
+          <button id="saveBtn" type="button" class="btn-save" title="Save changes to disk (Ctrl+S)" disabled>
+            <svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><path fill="currentColor" d="M13.3 4.3l-1.6-1.6A1 1 0 0 0 11 2.4H3.4A1 1 0 0 0 2.4 3.4v9.2a1 1 0 0 0 1 1h9.2a1 1 0 0 0 1-1V5a1 1 0 0 0-.3-.7zM5 3.6h4.8v2.6H5V3.6zm6.4 8.8H4.6V8.8h6.8v3.6z"/></svg>
+            <span id="saveBtnLabel">Save</span>
+          </button>
+          <button id="exportBtn" type="button" class="btn-ghost" title="Export current view to CSV">
+            <svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><path fill="currentColor" d="M8.5 2v6.6l2.1-2.1.8.8L8 10.7 4.6 7.3l.8-.8 2.1 2.1V2h1zM3 12.2h10v1.2H3v-1.2z"/></svg>
+            <span>Export</span>
+          </button>
+          <button id="schemaBtn" type="button" class="btn-ghost" title="Toggle Schema &amp; Parquet Metadata drawer">
+            <svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><path fill="currentColor" d="M2 3h12v10H2V3zm1 1v8h6V4H3zm7 0v8h3V4h-3z"/></svg>
+            <span>Schema</span>
+          </button>
+          <button id="openTextBtn" type="button" class="btn-ghost" title="Open file in standard text editor">
+            <span>Raw</span>
+          </button>
+        </div>
       </div>
-      <div class="toolbar-group">
-        <button id="addRowBtn" type="button" title="Append a new empty row">+ Row</button>
-        <button id="deleteRowBtn" type="button" title="Delete the selected row" disabled>Delete Row</button>
-        <button id="saveBtn" type="button" title="Save changes to disk (Ctrl+S)" disabled>Save</button>
-        <button id="refreshBtn" type="button" title="Reload file from disk">Refresh</button>
-        <button id="schemaBtn" type="button" title="Toggle schema and Parquet metadata drawer">Schema</button>
-        <button id="exportBtn" type="button" title="Export current view to CSV">Export CSV</button>
-        <button id="openTextBtn" type="button" title="Open file in standard text editor">Open as Text</button>
+
+      <!-- Secondary Tool Strip -->
+      <div class="header-tools" id="sheetTools">
+        <div class="search-wrap">
+          <svg class="search-icon" viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><path fill="currentColor" d="M10.7 9.8a5 5 0 1 0-.9.9l3.1 3.1.9-.9-3.1-3.1zM6.5 10.3a3.8 3.8 0 1 1 0-7.6 3.8 3.8 0 0 1 0 7.6z"/></svg>
+          <input id="search" type="search" placeholder="Search all rows &amp; columns…" aria-label="Search all rows and columns" />
+        </div>
+
+        <div class="tool-divider"></div>
+
+        <button id="toggleFilters" type="button" class="tool-btn" title="Toggle inline per-column filter row">
+          <svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><path fill="currentColor" d="M1.5 2.5h13l-5 5.6v4.6l-3-1.5V8.1l-5-5.6z"/></svg>
+          <span>Filter Row</span>
+        </button>
+        <button id="clearFilters" type="button" class="tool-btn btn-accent-text" title="Clear all active search and column filters" hidden>
+          <span>Clear Filters</span>
+        </button>
+        <button id="toggleSticky" type="button" class="tool-btn" title="Freeze first column while scrolling horizontally">
+          <span>Freeze Col 1</span>
+        </button>
+
+        <label class="tool-select-wrap" title="Default row height">
+          <span>Height</span>
+          <select id="rowHeightSelect" aria-label="Row height">
+            <option value="22">22px</option>
+            <option value="28" selected>28px</option>
+            <option value="36">36px</option>
+            <option value="50">50px</option>
+          </select>
+        </label>
+
+        <div class="tool-divider"></div>
+
+        <button id="addRowBtn" type="button" class="tool-btn" title="Append a new empty row">
+          <span>+ Row</span>
+        </button>
+        <button id="deleteRowBtn" type="button" class="tool-btn btn-danger-hover" title="Delete selected row" disabled>
+          <span>Delete Row</span>
+        </button>
+        <button id="refreshBtn" type="button" class="tool-btn" title="Reload file from disk">
+          <span>Refresh</span>
+        </button>
+
+        <div class="jump-wrap" title="Jump directly to any row number">
+          <span>Row</span>
+          <input id="jumpRowInput" type="number" min="1" placeholder="1" aria-label="Jump to row number" />
+        </div>
       </div>
     </header>
 
+    <!-- SQL Query Console -->
+    <div id="sqlPanel" hidden aria-label="Client-side SQL query console">
+      <div class="sql-bar-top">
+        <div class="sql-chips" id="sqlChips"></div>
+        <div class="sql-actions">
+          <span id="sqlMeta" class="sql-meta"></span>
+          <button id="sqlResetBtn" type="button" class="tool-btn" hidden title="Return to full editable sheet">Back to Sheet</button>
+          <button id="sqlRunBtn" type="button" class="btn-primary" title="Run SQL query (Ctrl+Enter)">Run Query</button>
+        </div>
+      </div>
+      <textarea id="sqlInput" rows="2" spellcheck="false" placeholder="SELECT * FROM data WHERE … (Ctrl+Enter to run)"></textarea>
+      <div id="sqlError" class="sql-error" hidden></div>
+    </div>
+
+    <!-- Excel Formula Bar -->
     <div id="formulaBar" aria-label="Active cell formula bar">
       <div id="cellRefBox" title="Active cell reference">—</div>
       <div class="fx-badge" aria-hidden="true">fx</div>
-      <input id="formulaInput" type="text" placeholder="Select a cell to view or edit its value..." aria-label="Active cell value" disabled />
+      <input id="formulaInput" type="text" placeholder="Select a cell to view or edit its value…" aria-label="Active cell value" disabled />
     </div>
 
     <div id="noticeBar" class="notice-bar" hidden></div>
 
     <main id="workspace">
       <section id="gridRegion">
-        <div id="loadingState" class="state-banner">Loading dataset…</div>
+        <div id="loadingState" class="state-banner">
+          <div class="spinner" aria-hidden="true"></div>
+          <div>Loading dataset…</div>
+        </div>
         <div id="errorState" class="state-banner error-banner" hidden></div>
+
+        <!-- Continuous Virtual-Scrolled Spreadsheet -->
         <div id="gridWrap" hidden>
           <table id="grid"></table>
         </div>
-        <div id="pagerBar" hidden>
-          <div class="pager-group">
-            <span id="rangeInfo">0–0 of 0</span>
+
+        <!-- pandas-style df.describe() Dashboard -->
+        <div id="describeView" hidden>
+          <div class="desc-header">
+            <div>
+              <h2 class="desc-title">Dataset Summary <span class="desc-code">df.describe(include='all')</span></h2>
+              <p class="desc-sub" id="describeMeta">Summary statistics across every column</p>
+            </div>
+            <div class="desc-actions">
+              <button id="descCopyMdBtn" type="button" class="tool-btn">Copy Markdown</button>
+              <button id="descExportBtn" type="button" class="tool-btn">Export CSV</button>
+              <button id="descBackBtn" type="button" class="btn-primary">Back to Sheet</button>
+            </div>
           </div>
-          <div class="pager-group">
-            <label for="pageSizeSelect" class="sr-only">Rows per page</label>
-            <select id="pageSizeSelect" aria-label="Rows per page">
-              <option value="50">50 rows</option>
-              <option value="100" selected>100 rows</option>
-              <option value="250">250 rows</option>
-              <option value="500">500 rows</option>
-            </select>
-            <button id="prevBtn" type="button">Prev</button>
-            <span class="page-jump">
-              Page
-              <input id="pageInput" type="number" min="1" value="1" aria-label="Current page" />
-              / <span id="totalPages">1</span>
-            </span>
-            <button id="nextBtn" type="button">Next</button>
+          <div id="describeCards" class="desc-cards"></div>
+          <div class="desc-table-wrap">
+            <table id="describeTable"></table>
           </div>
         </div>
       </section>
@@ -529,7 +711,7 @@ export class TableEditorProvider implements vscode.CustomEditorProvider<TableDoc
       <aside id="schemaDrawer" aria-label="Schema and metadata" hidden>
         <div class="drawer-header">
           <span>Schema &amp; Metadata</span>
-          <button id="closeSchemaBtn" type="button" aria-label="Close schema drawer">×</button>
+          <button id="closeSchemaBtn" type="button" class="icon-close-btn" aria-label="Close schema drawer">×</button>
         </div>
         <div id="drawerSummary" class="drawer-summary"></div>
         <div id="drawerTabs" class="drawer-tabs" hidden>
@@ -542,25 +724,27 @@ export class TableEditorProvider implements vscode.CustomEditorProvider<TableDoc
 
     <footer id="statusBar">
       <div id="statusLeft">Ready</div>
+      <div id="statusCenter"></div>
       <div id="statusRight"></div>
     </footer>
 
+    <!-- Excel AutoFilter Popover -->
     <div id="filterPopover" role="dialog" aria-label="Column filter" hidden>
       <div class="fp-header">
         <span id="fpTitle">Filter column</span>
-        <button id="fpCloseBtn" type="button" aria-label="Close filter">×</button>
+        <button id="fpCloseBtn" type="button" class="icon-close-btn" aria-label="Close filter">×</button>
       </div>
       <div class="fp-sort-actions">
-        <button id="fpSortAsc" type="button">▲ Sort Ascending</button>
-        <button id="fpSortDesc" type="button">▼ Sort Descending</button>
-        <button id="fpSortClear" type="button">Clear Sort</button>
+        <button id="fpSortAsc" type="button">▲ Asc</button>
+        <button id="fpSortDesc" type="button">▼ Desc</button>
+        <button id="fpSortClear" type="button">Clear</button>
       </div>
       <div class="fp-section">
         <label class="fp-label" for="fpConditionInput">Condition (e.g. &gt;100, null, text)</label>
-        <input id="fpConditionInput" type="text" placeholder="Filter by condition or text..." />
+        <input id="fpConditionInput" type="text" placeholder="Filter by condition or text…" />
       </div>
       <div class="fp-section fp-values-section">
-        <input id="fpValueSearch" type="search" placeholder="Search values..." aria-label="Search unique values" />
+        <input id="fpValueSearch" type="search" placeholder="Search values…" aria-label="Search unique values" />
         <div class="fp-select-actions">
           <button id="fpSelectAll" type="button">Select All</button>
           <button id="fpSelectNone" type="button">Clear All</button>
@@ -570,7 +754,7 @@ export class TableEditorProvider implements vscode.CustomEditorProvider<TableDoc
       </div>
       <div class="fp-footer">
         <button id="fpResetBtn" type="button">Clear Filter</button>
-        <button id="fpApplyBtn" type="button" class="primary">Apply</button>
+        <button id="fpApplyBtn" type="button" class="btn-primary">Apply</button>
       </div>
     </div>
 

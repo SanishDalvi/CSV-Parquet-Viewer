@@ -5,6 +5,39 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.0] - 2026-12-27
+
+### Added
+
+- **True lazy byte-offset indexed CSV/TSV streaming** (`CsvTableReader`): builds a tiny sparse index (16 KB per 1M rows) on open with zero full-file parsing or row-object allocation, reading only 500-row chunks on demand with a bounded 12-chunk LRU cache
+- **True lazy byte-range Parquet streaming** (`ParquetTableReader`): opens multi-GB Parquet files instantly from footer metadata alone and decodes only visible 500-row slices via `AsyncBuffer` byte-range reads (bounded 12-chunk LRU cache)
+- **Horizontal column virtualization** for wide files (24+ columns): renders only visible columns plus pinned `#` / Col 1 with left/right spacers
+- **Scaled virtual scroll height** bypassing Chromium's table-height ceiling so **1M–10M+ rows** scroll smoothly end to end
+
+## [0.4.0] - 2026-12-27
+
+### Added
+
+- **Continuous Excel-style virtual scrolling** replacing manual Prev/Next pagination: smoothly scroll through all rows with automatic 500-row chunk caching and instant **Jump to Row**
+- **pandas-style `Describe` view (`df.describe(include='all')`)** with KPI cards, `count`, `nulls`, `unique`, `mean`, `std`, `min`, `25%`, `50%`, `75%`, `p95`, `max`, `sum`, `top`, and `freq` across every column, plus **Copy Markdown** and **Export CSV**
+- **Rich, modern 2-tier Data Workbench UI**: segmented **`Sheet` | `SQL` | `Describe`** view switcher, format badges, inline SVG icons, zebra striping, Excel active row & column header highlighting, color-coded type pills, sticky shadows, and loading spinner
+
+### Changed
+
+- Removed the 50,000-row default Parquet cap: `parquetCsvViewer.maxParquetPreviewRows` now defaults to **`0`** (load **all** rows)
+
+## [0.3.0] - 2026-12-27
+
+### Fixed
+
+- Added pure-JS decompression for **ZSTD**, **GZIP**, **BROTLI**, **LZ4**, and **LZ4_RAW** Parquet files via `hyparquet-compressors` (fixes `unsupported compression codec: ZSTD`), while keeping `hyparquet`'s built-in pure-JS `SNAPPY` decoder
+
+### Added
+
+- **Zero-dependency client-side SQL query console** (`SQL` toolbar button, `Ctrl+Enter` to run): supports `SELECT [DISTINCT]`, arithmetic, `WHERE` (`LIKE`/`ILIKE`, `IN`, `BETWEEN`, `IS [NOT] NULL`), `GROUP BY`, `HAVING`, `COUNT`/`SUM`/`AVG`/`MIN`/`MAX`, `ORDER BY`, `LIMIT`/`OFFSET`, smart starter query chips, execution time readout, and CSV export of query results
+- **One-click Column Statistics & Distribution Profile** (`Stats` button in Schema drawer): computes `Mean`, `Median`, `P95`, `Std Dev`, inline **histogram** bins, and clickable **Top Values** bars
+- **Byte-range `AsyncBuffer` streaming** in `ParquetTableReader` using `parquetMetadataAsync` and Node read streams so large Parquet files only read footer and needed row-group slices
+
 ## [0.2.1] - 2026-12-25
 
 ### Added

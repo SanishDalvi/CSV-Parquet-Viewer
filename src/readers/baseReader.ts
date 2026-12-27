@@ -1,6 +1,9 @@
 import Papa from 'papaparse';
+import { executeSql } from '../utils/sqlEngine';
 import {
   collectColumnValues,
+  computeColumnProfile,
+  computeDescribeTable,
   createEmptyRow,
   filterRows,
   parseEditInput,
@@ -13,11 +16,15 @@ import {
 } from '../utils/tableEngine';
 import type {
   CellValue,
+  ColumnProfile,
+  ColumnSchema,
   ColumnValuesResponse,
+  DescribeTableResponse,
   EditCellResult,
   FileFormat,
   PageRequest,
   PageResponse,
+  SerializedCell,
   TableDocument,
   TableReader,
   TableRow,
@@ -43,8 +50,10 @@ export abstract class BaseTableReader implements TableReader {
   }
 
   protected async getDocument(): Promise<TableDocument> {
-    await this.ensureReady();
-    return this.document!;
+    if (!this.document) {
+      this.document = await this.loadDocument();
+    }
+    return this.document;
   }
 
   isEditable(): boolean {
@@ -130,6 +139,27 @@ export abstract class BaseTableReader implements TableReader {
   async getColumnValues(column: string, search = '', limit = 200): Promise<ColumnValuesResponse> {
     const doc = await this.getDocument();
     return collectColumnValues(doc.rows, doc.columns, column, search, limit);
+  }
+
+  async getColumnProfile(column: string): Promise<ColumnProfile> {
+    const doc = await this.getDocument();
+    return computeColumnProfile(doc.rows, doc.columns, column);
+  }
+
+  async getDescribeTable(): Promise<DescribeTableResponse> {
+    const doc = await this.getDocument();
+    return computeDescribeTable(doc.rows, doc.columns);
+  }
+
+  async runSql(sql: string): Promise<{
+    columns: ColumnSchema[];
+    rows: Array<{ sourceIndex: number; cells: SerializedCell[] }>;
+    rowCount: number;
+    elapsedMs: number;
+    sql: string;
+  }> {
+    const doc = await this.getDocument();
+    return executeSql(sql, doc.rows, doc.columns);
   }
 
   async editCell(sourceIndex: number, column: string, rawValue: string): Promise<EditCellResult> {
